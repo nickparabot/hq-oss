@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["HqDeviceInfoModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.hqdeviceinfo.HqDeviceInfoModule"]
+  }
+}

@@ -1,0 +1,7 @@
+# Runtime dependencies of the broker image (broker/Dockerfile). The standard library does the rest.
+# Regenerate requirements.txt (hash-pinned, installed with pip --require-hashes) with:
+#   uv pip compile requirements.in --generate-hashes --python-version 3.12 \
+#     --python-platform x86_64-unknown-linux-gnu --no-header -o requirements.txt
+# E2 adds the MCP SDK (Streamable HTTP on Starlette); E3 adds cryptography (Visa JWT + device JWS).
+starlette==1.10.0
+uvicorn==0.54.0

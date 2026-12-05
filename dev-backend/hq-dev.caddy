@@ -1,0 +1,14 @@
+# /etc/caddy/sites.d/hq-dev.caddy
+#
+# Throwaway dev backend for Linus's A1 runtime proof (Security addendum-1, SA-10..SA-14).
+# Same allowlist as hq.ourhost.example. The upstream is the hermes-dev container on the
+# internal Docker network hqdev-net (fixed IP, see hq-dev/compose.yaml). Docker does not
+# publish ports from an internal-only network, so Caddy dials the container IP directly.
+#
+# Remove this file (and reload) as part of hq-dev/teardown.sh.
+
+hq-dev.ourhost.example {
+	import hq_log hq-dev-access.log
+	import hq_headers
+	import hq_allowlist 172.31.250.2:9119 hq-dev.ourhost.example
+}

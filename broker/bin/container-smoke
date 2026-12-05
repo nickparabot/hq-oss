@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Build the broker image and prove the R-BROKER-1 containment conditions (AC-44) on THIS host's
+# Docker: non-root, read-only root fs, no capabilities, limits, secrets as read-only 0400 files owned
+# by the broker user, fail-closed on a bad secret, health, 404 outside the contract, the ops CLI, and
+# no secret VALUE anywhere in `docker inspect` (container and image), the process env, the image
+# history or the logs.
+# Uses throwaway random secrets generated inside a throwaway volume (never a real Composio key) and
+# --network none (the broker is reached over the container's loopback via docker exec).
+#
+#   broker/bin/container-smoke          build + checks, then remove everything it created
+#   KEEP=1 broker/bin/container-smoke   keep the image (tag printed)
+#
+# Needs Docker. Not part of bin/ci (the host is shared); run it when broker/Dockerfile,
+# broker/docker-compose.yml or broker/hq_broker change, and paste the summary in the PR.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+id="$$"
+TAG="hq-connect-broker:smoke-$id"
+NAME="hq-connect-smoke-$id"
+SECVOL="hq-connect-smoke-sec-$id"
+BADVOL="hq-connect-smoke-bad-$id"
+DATAVOL="hq-connect-smoke-data-$id"
+UIDGID="10002:10002"
+fails=0
+
+cleanup() {
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker volume rm -f "$SECVOL" "$BADVOL" "$DATAVOL" >/dev/null 2>&1 || true
+  [[ "${KEEP:-0}" == "1" ]] || docker image rm -f "$TAG" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+ok()   { printf '  ok    %s\n' "$1"; }
+bad()  { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
+check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
+
+echo "== docker build ($TAG)"
+docker build --pull=false -t "$TAG" .
+
+# Three throwaway secrets, written as root into a volume, then chowned to the broker user.
+gen_secrets() {  # $1 volume, $2 mode
+  docker volume create "$1" >/dev/null
+  docker run --rm -u 0 --network none -v "$1":/s --entrypoint python "$TAG" -c '
+import os, secrets, sys
+vals = {"hqc-user-id-key": secrets.token_urlsafe(32),
+        "composio-api-key": "ak_smoke" + secrets.token_hex(12),
+        "composio-webhook-secret": "whsec_smoke" + secrets.token_hex(16)}
+for name, v in vals.items():
+    p = "/s/" + name
+    with open(p, "w") as fh:
+        fh.write(v + "\n")
+    os.chown(p, 10002, 10002); os.chmod(p, int(sys.argv[1], 8))
+os.chown("/s", 10002, 10002); os.chmod("/s", 0o500)
+' "$2"
+}
+gen_secrets "$SECVOL" 0400
+gen_secrets "$BADVOL" 0644
+# The secret values, read here only to grep for them below. Never printed.
+SECRET_VALUES="$(docker run --rm -u 0 --network none -v "$SECVOL":/s:ro --entrypoint sh "$TAG" \
+  -c 'cat /s/hqc-user-id-key /s/composio-api-key /s/composio-webhook-secret')"
+mapfile -t SECRETS <<<"$SECRET_VALUES"
+[[ ${#SECRETS[@]} -eq 3 ]] || { echo "could not read the throwaway secrets"; exit 1; }
+
+# The same runtime constraints as broker/docker-compose.yml.
+run_flags=(--read-only --tmpfs /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+  --cap-drop ALL --security-opt no-new-privileges:true
+  --memory 256m --memory-swap 256m --cpus 0.5 --pids-limit 64 --network none)
+
+echo "== fails closed on a group/other-readable secret"
+set +e
+out="$(docker run --rm "${run_flags[@]}" -v "$BADVOL":/run/secrets:ro "$TAG" serve 2>&1)"; rc=$?
+set -e
+if [[ $rc -eq 2 && "$out" == *"must be 0400"* ]]; then ok "0644 secret -> exit 2"; else bad "0644 secret (rc=$rc)"; fi
+set +e
+out="$(docker run --rm "${run_flags[@]}" -e HQC_COMPOSIO_API_KEY=ak_inline "$TAG" check 2>&1)"; rc=$?
+set -e
+if [[ $rc -eq 2 && "$out" == *"file mounts"* && "$out" != *ak_inline* ]]; then ok "secret value in env -> exit 2"; else bad "env secret (rc=$rc)"; fi
+
+echo "== run"
+docker run -d --name "$NAME" "${run_flags[@]}" --health-interval 2s --health-start-period 2s \
+  -v "$DATAVOL":/data -v "$SECVOL":/run/secrets:ro "$TAG" >/dev/null
+for _ in $(seq 1 30); do
+  st="$(docker inspect -f '{{.State.Health.Status}}' "$NAME" 2>/dev/null || echo gone)"
+  [[ "$st" == healthy || "$st" == gone ]] && break
+  sleep 1
+done
+[[ "$st" == healthy ]] && ok "HEALTHCHECK healthy" || { bad "HEALTHCHECK ($st)"; docker logs "$NAME" 2>&1 | tail -5; }
+
+echo "== containment (R-BROKER-1 conditions 2, 3, 4, 6)"
+insp() { docker inspect -f "$1" "$NAME"; }
+[[ "$(insp '{{.Config.User}}')" == "$UIDGID" ]] && ok "image user $UIDGID" || bad "image user"
+[[ "$(docker exec "$NAME" id -u)" == "10002" ]] && ok "process uid 10002 (non-root)" || bad "process uid"
+[[ "$(docker exec "$NAME" sh -c 'awk "/^Uid:/{print \$2}" /proc/1/status')" == "10002" ]] \
+  && ok "PID 1 uid 10002" || bad "PID 1 uid"
+[[ "$(insp '{{.HostConfig.ReadonlyRootfs}}')" == "true" ]] && ok "read-only rootfs" || bad "rootfs"
+[[ "$(insp '{{.HostConfig.Privileged}}')" == "false" ]] && ok "not privileged" || bad "privileged"
+[[ "$(insp '{{.HostConfig.CapDrop}}')" == *ALL* && "$(insp '{{.HostConfig.CapAdd}}')" == "[]" ]] \
+  && ok "cap_drop ALL, no cap_add" || bad "capabilities"
+[[ "$(docker exec "$NAME" sh -c 'grep CapEff /proc/1/status')" == *0000000000000000 ]] \
+  && ok "effective capabilities 0" || bad "CapEff"
+[[ "$(insp '{{.HostConfig.Memory}}')" == "268435456" ]] && ok "memory 256m" || bad "memory"
+[[ "$(insp '{{.HostConfig.NanoCpus}}')" == "500000000" ]] && ok "cpus 0.5" || bad "cpus"
+[[ "$(insp '{{.HostConfig.PidsLimit}}')" == "64" ]] && ok "pids 64" || bad "pids"
+check "cannot write /opt/hq-connect" bash -c "! docker exec $NAME sh -c 'echo x > /opt/hq-connect/x'"
+check "cannot write /etc" bash -c "! docker exec $NAME sh -c 'echo x > /etc/x'"
+check "cannot write /usr/local/bin" bash -c "! docker exec $NAME sh -c 'echo x > /usr/local/bin/x'"
+check "cannot write a secret" bash -c "! docker exec $NAME sh -c 'echo x >> /run/secrets/composio-api-key'"
+check "can write /data" docker exec "$NAME" sh -c 'echo x > /data/.w && rm /data/.w'
+[[ "$(docker exec "$NAME" stat -c '%u %a' /data /data/broker.db | tr '\n' ' ')" == "10002 700 10002 600 " ]] \
+  && ok "/data 700, broker.db 600, owned by 10002" || bad "data perms"
+[[ "$(docker exec "$NAME" stat -c '%u %a' /run/secrets/hqc-user-id-key /run/secrets/composio-api-key /run/secrets/composio-webhook-secret | sort -u)" == "10002 400" ]] \
+  && ok "secrets 10002 0400" || bad "secret perms"
+check "no docker.sock" bash -c "! docker exec $NAME test -e /var/run/docker.sock"
+
+echo "== routes (over the container's loopback)"
+probe='
+import json, urllib.request, urllib.error
+def call(method, path, auth=None):
+    h = {"Content-Type": "application/json"}
+    if auth: h["Authorization"] = "Bearer " + auth
+    req = urllib.request.Request("http://127.0.0.1:8790" + path, method=method,
+                                 data=b"{}" if method == "POST" else None, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status, r.read(), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers)
+s, b, h = call("GET", "/healthz")
+assert (s, json.loads(b)) == (200, {"ok": True}), (s, b)
+h = {k.lower(): v for k, v in h.items()}
+assert "strict-transport-security" in h and h.get("x-content-type-options") == "nosniff"
+assert "server" not in h
+for p in ("/", "/v1", "/metrics", "/mcp", "/docs", "/healthz/x"):
+    assert call("GET", p)[0] == 404, p
+assert call("GET", "/v1/events")[0] == 401
+assert call("POST", "/v1/events/ack")[0] == 401
+print("routes ok")
+'
+check "health {ok:true} + headers; 404 outside the contract; 401 without a bearer" \
+  docker exec "$NAME" python -c "$probe"
+
+echo "== ops CLI (hqc) as the broker user"
+check "hqc check" docker exec "$NAME" hqc check
+check "hqc tenant-add" docker exec "$NAME" hqc tenant-add smoke-salon --visa-org orgSmoke01
+BEARER="$(docker exec "$NAME" hqc profile-token smoke-salon frontdesk 2>/dev/null)"
+[[ "$BEARER" =~ ^hqcb_[A-Za-z0-9_-]{43}$ ]] && ok "hqc profile-token -> 256-bit bearer" || bad "profile-token"
+authed='
+import sys, urllib.request
+req = urllib.request.Request("http://127.0.0.1:8790/v1/events",
+                             headers={"Authorization": "Bearer " + sys.argv[1]})
+with urllib.request.urlopen(req, timeout=3) as r:
+    assert r.status == 200
+'
+bearer_ok() { docker exec "$NAME" python -c "$authed" "$1"; }
+bearer_refused() { ! bearer_ok "$1"; }
+check "bearer works over HTTP" bearer_ok "$BEARER"
+check "hqc pause" docker exec "$NAME" hqc pause smoke-salon
+check "paused tenant refused" bearer_refused "$BEARER"
+check "hqc resume" docker exec "$NAME" hqc resume smoke-salon
+check "hqc rotate" docker exec "$NAME" hqc rotate smoke-salon frontdesk
+check "old bearer refused after rotate" bearer_refused "$BEARER"
+not_in_db() { ! docker exec "$NAME" grep -q -- "${BEARER#hqcb_}" /data/broker.db /data/broker.db-wal; }
+check "bearer stored hashed (not in the database or WAL)" not_in_db
+set +e
+out="$(docker exec -u 0 "$NAME" hqc tenants 2>&1)"; rc=$?
+set -e
+[[ $rc -eq 2 && "$out" == *"refusing to run as root"* ]] && ok "refuses to run as root" || bad "root refusal (rc=$rc)"
+
+echo "== no secrets in env, docker inspect, history or logs (SR-C1, AC-1)"
+leaks() {  # stdin: text to search; fails if any secret value or the bearer appears
+  local text; text="$(cat)"
+  for s in "${SECRETS[@]}" "$BEARER"; do
+    [[ -n "$s" && "$text" == *"$s"* ]] && return 1
+  done
+  return 0
+}
+inspect_container() { docker inspect "$NAME" | leaks; }
+inspect_image() { docker image inspect "$TAG" | leaks; }
+proc_env() { docker exec "$NAME" sh -c 'tr "\0" "\n" < /proc/1/environ' | leaks; }
+env_names() {
+  ! docker inspect -f '{{json .Config.Env}}' "$NAME" | tr ',' '\n' | grep -v '"GPG_KEY=' \
+    | grep -Eiq '(KEY|SECRET|TOKEN|PASSWORD|CREDENTIALS)=[^/]'
+}
+history_clean() { docker history --no-trunc "$TAG" | leaks; }
+logs_clean() {
+  local l; l="$(docker logs "$NAME" 2>&1)"
+  [[ "$l" == *'listening on 0.0.0.0:8790'* ]] && leaks <<<"$l" && ! grep -q hqcb_ <<<"$l"
+}
+check "docker inspect (container) has no secret value" inspect_container
+check "docker inspect (image) has no secret value" inspect_image
+check "process env (PID 1) has no secret value" proc_env
+check "container env names: secrets only as *_FILE paths" env_names
+check "image history has no secret value" history_clean
+check "logs: listening line, no secret value or bearer" logs_clean
+no_secret_files_in_image() {
+  local found
+  found="$(docker run --rm --network none --entrypoint sh "$TAG" -c '
+    find / -xdev \( -name ".env*" -o -name "*.key" -o -name "*.p8" -o -name "*.p12" \
+      -o -name "composio-*" -o -name "hqc-user-id-key" -o -name "*.db" \) 2>/dev/null
+    grep -rIlE "BEGIN ([A-Z]+ )?PRIVATE KEY" / --exclude-dir=proc --exclude-dir=sys \
+      --exclude="*.py" 2>/dev/null
+    grep -rIlE "(ak_|whsec_|hqcb_)[A-Za-z0-9]{12}" /opt /etc /root /home /data 2>/dev/null' || true)"
+  [[ -z "$found" ]] || { echo "$found"; return 1; }
+}
+check "image has no secret, private key, env or database file (CA bundles excepted)" no_secret_files_in_image
+
+echo
+echo "image: $(docker image inspect -f '{{.Id}}' "$TAG" | cut -c1-19)  size: $(docker image inspect -f '{{.Size}}' "$TAG" | awk '{printf "%.0f MB", $1/1e6}')"
+if ((fails)); then echo "container-smoke: $fails check(s) FAILED"; exit 1; fi
+echo "container-smoke: all checks passed"

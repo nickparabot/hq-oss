@@ -1,0 +1,8 @@
+{
+  "name": "hq",
+  "label": "HQ",
+  "description": "hq-connector API for the HQ mobile app (pairing, devices, capabilities)",
+  "version": "0.1.0",
+  "tab": { "path": "/hq", "hidden": true },
+  "api": "plugin_api.py"
+}

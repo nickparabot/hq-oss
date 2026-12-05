@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["HqMediaModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.hqmedia.HqMediaModule"]
+  }
+}

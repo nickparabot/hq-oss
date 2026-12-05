@@ -1,0 +1,408 @@
+=== FU-B6 failing-first run (pre-guard commit) ===
+repo:    https://github.com/example-org/hq.git
+commit:  5d829af4026c5492de7a522ec35dea20d8199ac5
+subject: test(fub6): contract + unit tests for the hq-device method-dispatch guard
+command: connector/bin/test -q tests/test_contract_fub6_guard.py
+date:    2026-11-12T13:06:08Z
+hermes:  v0.22.2 (d923a5eb48)
+note:    tests/test_fub6_guard.py does not even import at this commit (no method_guard module);
+         this file is the four AC-RM5a contract tests + AC-RM5b, driven through the REAL
+         tui_gateway.server registry.
+
+run dir: /home/user/.cache/hq-connector-tests/run.XSD6ieyO
+hermes python: /home/user/.hermes/installs/013f718288d59e89/environments/3c09fe82f3064d0cb66f45cebd129b2a/venv/bin/python (3.14.7)
+FFF.FFFFFFFFFFFFFF.                                                      [100%]
+=================================== FAILURES ===================================
+_________ test_ac_rm5a_a_room_approval_always_by_session_id_is_refused _________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_ac_rm5a_a_room_approval_always_by_session_id_is_refused(live):
+        """(a) ``choice: "always"`` on a ``bot_room`` session, found by ``session_id``."""
+>       _assert_refused(live, "A_room_always_by_session_id", "source")
+
+tests/test_contract_fub6_guard.py:109: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'A_room_always_by_session_id', field = 'source', check_queue = True
+
+    def _assert_refused(live, name, field, check_queue=True):
+        probe = _probe(live, name)
+        assert "error" not in probe, probe["error"]
+        response = probe["response"]
+>       assert "error" in response, f"{name} was NOT refused: {response}"
+E       AssertionError: A_room_always_by_session_id was NOT refused: {'jsonrpc': '2.0', 'id': 'rid-a', 'result': {'resolved': 1}}
+E       assert 'error' in {'id': 'rid-a', 'jsonrpc': '2.0', 'result': {'resolved': 1}}
+
+tests/test_contract_fub6_guard.py:88: AssertionError
+______ test_ac_rm5a_b_room_approval_always_by_request_id_only_is_refused _______
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_ac_rm5a_b_room_approval_always_by_request_id_only_is_refused(live):
+        """(b) the same by ``request_id`` only, with a deliberately stale ``session_id``, plus ``all``."""
+>       _assert_refused(live, "B_room_always_by_request_id_only", "source")
+
+tests/test_contract_fub6_guard.py:115: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'B_room_always_by_request_id_only', field = 'source', check_queue = True
+
+    def _assert_refused(live, name, field, check_queue=True):
+        probe = _probe(live, name)
+        assert "error" not in probe, probe["error"]
+        response = probe["response"]
+>       assert "error" in response, f"{name} was NOT refused: {response}"
+E       AssertionError: B_room_always_by_request_id_only was NOT refused: {'jsonrpc': '2.0', 'id': 'rid-b', 'result': {'resolved': 1}}
+E       assert 'error' in {'id': 'rid-b', 'jsonrpc': '2.0', 'result': {'resolved': 1}}
+
+tests/test_contract_fub6_guard.py:88: AssertionError
+_____________________ test_ac_rm5a_c_truthy_all_is_refused _____________________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_ac_rm5a_c_truthy_all_is_refused(live):
+        """(c) any truthy ``all`` — isolated on a plain session so the ``all`` check is what fires."""
+>       _assert_refused(live, "E_plain_all_true", "all")
+
+tests/test_contract_fub6_guard.py:123: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'E_plain_all_true', field = 'all', check_queue = True
+
+    def _assert_refused(live, name, field, check_queue=True):
+        probe = _probe(live, name)
+        assert "error" not in probe, probe["error"]
+        response = probe["response"]
+>       assert "error" in response, f"{name} was NOT refused: {response}"
+E       AssertionError: E_plain_all_true was NOT refused: {'jsonrpc': '2.0', 'id': 'rid-e', 'result': {'resolved': 1}}
+E       assert 'error' in {'id': 'rid-e', 'jsonrpc': '2.0', 'result': {'resolved': 1}}
+
+tests/test_contract_fub6_guard.py:88: AssertionError
+_________ test_p1_p2_field_refusals_leave_the_legitimate_path_working __________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_p1_p2_field_refusals_leave_the_legitimate_path_working(live):
+        """``always`` and ``all`` are refused; the plain ``once`` answer still resolves (P1 tail)."""
+>       _assert_refused(live, "D_plain_always", "choice")
+
+tests/test_contract_fub6_guard.py:157: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'D_plain_always', field = 'choice', check_queue = True
+
+    def _assert_refused(live, name, field, check_queue=True):
+        probe = _probe(live, name)
+        assert "error" not in probe, probe["error"]
+        response = probe["response"]
+>       assert "error" in response, f"{name} was NOT refused: {response}"
+E       AssertionError: D_plain_always was NOT refused: {'jsonrpc': '2.0', 'id': 'rid-d', 'result': {'resolved': 1}}
+E       assert 'error' in {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}
+
+tests/test_contract_fub6_guard.py:88: AssertionError
+________ test_p3_bot_room_is_refused_regardless_of_choice_on_both_paths ________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_p3_bot_room_is_refused_regardless_of_choice_on_both_paths(live):
+        """A room approval is refused even with ``choice: "once"`` — the phone uses ``groups.approve``."""
+>       _assert_refused(live, "G_room_once_by_session_id", "source")
+
+tests/test_contract_fub6_guard.py:165: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'G_room_once_by_session_id', field = 'source', check_queue = True
+
+    def _assert_refused(live, name, field, check_queue=True):
+        probe = _probe(live, name)
+        assert "error" not in probe, probe["error"]
+        response = probe["response"]
+>       assert "error" in response, f"{name} was NOT refused: {response}"
+E       AssertionError: G_room_once_by_session_id was NOT refused: {'jsonrpc': '2.0', 'id': 'rid-g', 'result': {'resolved': 1}}
+E       assert 'error' in {'id': 'rid-g', 'jsonrpc': '2.0', 'result': {'resolved': 1}}
+
+tests/test_contract_fub6_guard.py:88: AssertionError
+_________________ test_p5_non_hq_device_callers_are_untouched __________________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_p5_non_hq_device_callers_are_untouched(live):
+        """A ``local`` transport keeps today's behaviour exactly: ``always`` on a room session resolves."""
+        control = _probe(live, "C_control_local_always_on_room")
+        assert control["response"].get("result", {}).get("resolved") == 1, control
+        assert control["committed_choice"] == "always", control
+        assert control["queue_after"] == 0, control
+        # and a guarded-but-blocked method delegates for a non-hq-device caller (its own 4118, not 4403)
+>       passthrough = _probe(live, "J_blocked_local_passthrough")["response"]
+
+tests/test_contract_fub6_guard.py:176: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'J_blocked_local_passthrough'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: J_blocked_local_passthrough missing from the probe report: []
+E       assert 'J_blocked_local_passthrough' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+__________________ test_p6_fail_closed_on_a_resolution_error ___________________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_p6_fail_closed_on_a_resolution_error(live):
+        """An exception inside the guard refuses; it must never fall through to the handler."""
+>       _assert_refused(live, "K_fail_closed", "guard_error", check_queue=False)
+
+tests/test_contract_fub6_guard.py:182: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_contract_fub6_guard.py:85: in _assert_refused
+    probe = _probe(live, name)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'K_fail_closed'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: K_fail_closed missing from the probe report: []
+E       assert 'K_fail_closed' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+______________ test_install_check_the_live_registry_entry_is_ours ______________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_install_check_the_live_registry_entry_is_ours(live):
+        """Anton §4.4 step 1: the entry dispatch will actually call carries ``_hq_guarded``."""
+>       assert live.get("guard_module") is True, live.get("install_error")
+E       AssertionError: Traceback (most recent call last):
+E           File "/home/user/work/hq-wt-fub6/connector/tests/fub6_live_probe.py", line 41, in main
+E             from hq_connector import method_guard as guard  # noqa: PLC0415
+E             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E         ImportError: cannot import name 'method_guard' from 'hq_connector' (/home/user/work/hq-wt-fub6/connector/hq/hq_connector/__init__.py)
+E         
+E       assert False is True
+E        +  where False = <built-in method get of dict object at 0x7ae61f9d0800>('guard_module')
+E        +    where <built-in method get of dict object at 0x7ae61f9d0800> = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}.get
+
+tests/test_contract_fub6_guard.py:189: AssertionError
+________________________ test_p6_install_is_idempotent _________________________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_p6_install_is_idempotent(live):
+        """A second install must not re-wrap (which would double-audit every refusal)."""
+>       assert live["installed_again"] is True
+E       KeyError: 'installed_again'
+
+tests/test_contract_fub6_guard.py:199: KeyError
+____________________ test_audit_rows_carry_no_command_text _____________________
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+
+    def test_audit_rows_carry_no_command_text(live):
+        """P4: credential id, method, refused field, target session id — and nothing from the approval."""
+        blob = live["audit_log_text"]
+        assert blob, "the probe wrote no audit rows"
+        for forbidden in ("git push --force", "force push", "shell_git_force", "origin master"):
+            assert forbidden not in blob, f"audit log leaked {forbidden!r}"
+>       assert "gateway_method_refused" in blob
+E       AssertionError: assert 'gateway_method_refused' in '[]'
+
+tests/test_contract_fub6_guard.py:209: AssertionError
+_ test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.promote] _
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+method = 'groups.promote'
+
+    @pytest.mark.parametrize("method", [
+        "groups.promote", "groups.demote", "groups.replicate", "groups.replica_state",
+        "groups.peer.invite", "groups.peer.register", "groups.peer.revoke",
+    ])
+    def test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device(live, method):
+>       probe = _probe(live, f"I_blocked_{method}")
+
+tests/test_contract_fub6_guard.py:220: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'I_blocked_groups.promote'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: I_blocked_groups.promote missing from the probe report: []
+E       assert 'I_blocked_groups.promote' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+_ test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.demote] _
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+method = 'groups.demote'
+
+    @pytest.mark.parametrize("method", [
+        "groups.promote", "groups.demote", "groups.replicate", "groups.replica_state",
+        "groups.peer.invite", "groups.peer.register", "groups.peer.revoke",
+    ])
+    def test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device(live, method):
+>       probe = _probe(live, f"I_blocked_{method}")
+
+tests/test_contract_fub6_guard.py:220: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'I_blocked_groups.demote'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: I_blocked_groups.demote missing from the probe report: []
+E       assert 'I_blocked_groups.demote' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+_ test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.replicate] _
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+method = 'groups.replicate'
+
+    @pytest.mark.parametrize("method", [
+        "groups.promote", "groups.demote", "groups.replicate", "groups.replica_state",
+        "groups.peer.invite", "groups.peer.register", "groups.peer.revoke",
+    ])
+    def test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device(live, method):
+>       probe = _probe(live, f"I_blocked_{method}")
+
+tests/test_contract_fub6_guard.py:220: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'I_blocked_groups.replicate'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: I_blocked_groups.replicate missing from the probe report: []
+E       assert 'I_blocked_groups.replicate' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+_ test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.replica_state] _
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+method = 'groups.replica_state'
+
+    @pytest.mark.parametrize("method", [
+        "groups.promote", "groups.demote", "groups.replicate", "groups.replica_state",
+        "groups.peer.invite", "groups.peer.register", "groups.peer.revoke",
+    ])
+    def test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device(live, method):
+>       probe = _probe(live, f"I_blocked_{method}")
+
+tests/test_contract_fub6_guard.py:220: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'I_blocked_groups.replica_state'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: I_blocked_groups.replica_state missing from the probe report: []
+E       assert 'I_blocked_groups.replica_state' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+_ test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.peer.invite] _
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+method = 'groups.peer.invite'
+
+    @pytest.mark.parametrize("method", [
+        "groups.promote", "groups.demote", "groups.replicate", "groups.replica_state",
+        "groups.peer.invite", "groups.peer.register", "groups.peer.revoke",
+    ])
+    def test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device(live, method):
+>       probe = _probe(live, f"I_blocked_{method}")
+
+tests/test_contract_fub6_guard.py:220: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'I_blocked_groups.peer.invite'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: I_blocked_groups.peer.invite missing from the probe report: []
+E       assert 'I_blocked_groups.peer.invite' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+_ test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.peer.register] _
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+method = 'groups.peer.register'
+
+    @pytest.mark.parametrize("method", [
+        "groups.promote", "groups.demote", "groups.replicate", "groups.replica_state",
+        "groups.peer.invite", "groups.peer.register", "groups.peer.revoke",
+    ])
+    def test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device(live, method):
+>       probe = _probe(live, f"I_blocked_{method}")
+
+tests/test_contract_fub6_guard.py:220: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'I_blocked_groups.peer.register'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: I_blocked_groups.peer.register missing from the probe report: []
+E       assert 'I_blocked_groups.peer.register' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+_ test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.peer.revoke] _
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+method = 'groups.peer.revoke'
+
+    @pytest.mark.parametrize("method", [
+        "groups.promote", "groups.demote", "groups.replicate", "groups.replica_state",
+        "groups.peer.invite", "groups.peer.register", "groups.peer.revoke",
+    ])
+    def test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device(live, method):
+>       probe = _probe(live, f"I_blocked_{method}")
+
+tests/test_contract_fub6_guard.py:220: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+live = {'_stderr': "session-scoped RPC rejected: method=? session_id='stale-or-other' not in memory (detached/reaped runtime;...ot_guarded': {'groups.create': False, 'groups.disband': False}, 'approval_guarded': False, 'audit_log_text': '[]', ...}
+name = 'I_blocked_groups.peer.revoke'
+
+    def _probe(live, name):
+>       assert name in live["probes"], f"{name} missing from the probe report: {live.get('errors')}"
+E       AssertionError: I_blocked_groups.peer.revoke missing from the probe report: []
+E       assert 'I_blocked_groups.peer.revoke' in {'A_room_always_by_session_id': {'committed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-a', 'jsonrpc'...ed_choice': 'always', 'queue_after': 0, 'response': {'id': 'rid-d', 'jsonrpc': '2.0', 'result': {'resolved': 1}}}, ...}
+
+tests/test_contract_fub6_guard.py:80: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5a_a_room_approval_always_by_session_id_is_refused
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5a_b_room_approval_always_by_request_id_only_is_refused
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5a_c_truthy_all_is_refused
+FAILED tests/test_contract_fub6_guard.py::test_p1_p2_field_refusals_leave_the_legitimate_path_working
+FAILED tests/test_contract_fub6_guard.py::test_p3_bot_room_is_refused_regardless_of_choice_on_both_paths
+FAILED tests/test_contract_fub6_guard.py::test_p5_non_hq_device_callers_are_untouched
+FAILED tests/test_contract_fub6_guard.py::test_p6_fail_closed_on_a_resolution_error
+FAILED tests/test_contract_fub6_guard.py::test_install_check_the_live_registry_entry_is_ours
+FAILED tests/test_contract_fub6_guard.py::test_p6_install_is_idempotent - Key...
+FAILED tests/test_contract_fub6_guard.py::test_audit_rows_carry_no_command_text
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.promote]
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.demote]
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.replicate]
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.replica_state]
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.peer.invite]
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.peer.register]
+FAILED tests/test_contract_fub6_guard.py::test_ac_rm5b_authority_and_peer_methods_are_refused_for_hq_device[groups.peer.revoke]
+17 failed, 2 passed in 2.42s
+rc=1

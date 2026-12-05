@@ -1,0 +1,28 @@
+# hq-dev seed config.yaml (copied into the hqdev-data volume by up.sh, never bind-mounted).
+# Stub model only. No provider keys anywhere in this backend (SA-11).
+model:
+  provider: custom
+  base_url: http://172.31.250.3:8080/v1
+  api_key: ""
+  default: hq-dev-stub
+  context_length: 131072
+
+voice:
+  client_direct: false   # SR-30
+
+dashboard:
+  public_url: https://hq-dev.ourhost.example
+  # No basic_auth block: the only dashboard auth provider on this backend is the
+  # hq-connector's hq-device provider (SA-13). With no provider the gated dashboard
+  # refuses to start, which is the intended fail-closed state until the connector is in.
+  # A2: the provider is C1's hq-device (connector/hq, installed by hq-connector.sh, which
+  # removes the A1 hq-a1-devtoken plugin and key first: Security C-3, never both at once).
+
+hq:
+  public_origin: https://hq-dev.ourhost.example
+  deployment: managed          # N7: confirmation always on, no basic auth allowed
+  require_confirmation: true
+
+plugins:
+  enabled:
+    - hq

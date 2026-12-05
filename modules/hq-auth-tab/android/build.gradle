@@ -1,0 +1,25 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.example.hq'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.hqauthtab"
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+  }
+}
+
+dependencies {
+  // AuthTabIntent is new in 1.9.0 (Chrome 137+ implements it; older browsers fall back to a
+  // Custom Tab, handled in HqAuthTabModule). browser 1.9.0 lists androidx.activity as a runtime
+  // dependency only, so the Activity Result API is declared here for compilation.
+  implementation 'androidx.browser:browser:1.9.0'
+  implementation 'androidx.activity:activity:1.9.0'
+  // JVM unit tests (RedirectMatchTest). Not shipped in the APK.
+  testImplementation 'junit:junit:4.13.2'
+}

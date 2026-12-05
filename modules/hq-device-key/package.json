@@ -1,0 +1,7 @@
+{
+  "name": "hq-device-key",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HQ A2 hardware device key: P-256 (ES256) in Android Keystore (StrongBox when present, TEE otherwise), a transport key with no per-use auth and a Class 3 BiometricPrompt-gated approval key. iOS stub until I2. TS API: src/platform/device-key.ts.",
+  "license": "UNLICENSED"
+}

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# hq-connect broker test runner. A private venv (broker/.venv, gitignored) on python3.12 when the
+# host has it (the image runs 3.12; see broker/Dockerfile), else python3. Runtime deps come from the
+# same hash-pinned requirements.txt the image installs, plus pinned test tools.
+# Every test runs against a throwaway directory and the fake Composio client (tests/fakes.py): no
+# network, no real credentials.
+#
+#   broker/bin/test             all tests
+#   broker/bin/test -k tenancy  a subset (the SR-C25 / AC-6 suite: see bin/tenancy-check)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ -n "${HQC_PYTHON:-}" ]]; then PY="$HQC_PYTHON"
+elif command -v python3.12 >/dev/null 2>&1 && python3.12 -c 'import ensurepip, venv' 2>/dev/null; then
+  PY=python3.12
+else PY=python3; fi
+PINS=(pytest==8.3.5 pyyaml==6.0.3)
+STAMP="$("$PY" -c 'import sys; print(sys.version.split()[0])') ${PINS[*]} $(sha256sum requirements.txt | cut -c1-16)"
+VENV=.venv
+if [[ ! -x "$VENV/bin/python" || "$(cat "$VENV/.hq-stamp" 2>/dev/null)" != "$STAMP" ]]; then
+  rm -rf "$VENV"
+  "$PY" -m venv "$VENV"
+  # env -u PYTHONPATH: an inherited PYTHONPATH (a Hermes worker sets one) makes pip see the host's
+  # packages and skip deps in the fresh venv (relay C3 host fix).
+  env -u PYTHONPATH "$VENV/bin/python" -m pip install --disable-pip-version-check -q \
+    --require-hashes --only-binary=:all: -r requirements.txt
+  env -u PYTHONPATH "$VENV/bin/python" -m pip install --disable-pip-version-check -q "${PINS[@]}"
+  echo "$STAMP" > "$VENV/.hq-stamp"
+fi
+echo "broker python: $("$VENV/bin/python" -c 'import sys; print(sys.version.split()[0])')"
+export PYTHONDONTWRITEBYTECODE=1
+unset HQC_DB HQC_HOST HQC_PORT HQC_USER_ID_KEY_FILE HQC_COMPOSIO_API_KEY_FILE \
+  HQC_COMPOSIO_WEBHOOK_SECRET_FILE
+exec env -u PYTHONPATH "$VENV/bin/python" -m pytest -p no:cacheprovider "$@"

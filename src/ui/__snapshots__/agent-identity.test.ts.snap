@@ -1,0 +1,26 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`agent identity (README §5.2) pins the hash so BYO agent identities never drift between releases 1`] = `
+[
+  [
+    "research-bot",
+    "circle",
+    "#2F6BFF",
+  ],
+  [
+    "sales",
+    "circle",
+    "#F5A524",
+  ],
+  [
+    "ops-1",
+    "hexagon",
+    "#2F6BFF",
+  ],
+  [
+    "zed",
+    "flower",
+    "#12A594",
+  ],
+]
+`;

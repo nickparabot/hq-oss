@@ -1,0 +1,8 @@
+# Allowlist: the build context is only the code and the hash-pinned requirements, so no key file,
+# env file, venv or database can reach the image even by accident (R-RELAY-1 condition 4).
+*
+!hq_relay/
+!hq_relay/**
+!requirements.txt
+**/__pycache__
+**/*.pyc

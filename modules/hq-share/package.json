@@ -1,0 +1,7 @@
+{
+  "name": "hq-share",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HQ A5 share target (PRD AC-37, D-6): one exported ACTION_SEND activity that only stages a draft. Android implementation; iOS stub until the I4 share extension.",
+  "license": "UNLICENSED"
+}

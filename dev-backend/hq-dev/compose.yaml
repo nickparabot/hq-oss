@@ -1,0 +1,80 @@
+# hq-dev/compose.yaml — throwaway Hermes backend for Linus's A1 runtime proof
+# (Security addendum-1, SA-10..SA-14). Project name: hqdev. Bring up with ./up.sh,
+# destroy with ./teardown.sh. Never add a bind mount, a published port, the Docker
+# socket, `privileged`, `network_mode: host` or a real provider key to this file.
+name: hqdev
+
+networks:
+  hqdev-net:
+    # internal: no route off the bridge (no internet, no host public IP, no docker0,
+    # no cloud metadata). Verified empirically on agentbox 2026-10-29, see addendum §4.3.
+    # It does NOT stop the container reaching the HOST via the bridge gateway (172.31.250.1),
+    # so up.sh also needs Nick's INPUT drop rule on br-hqdev (SA-12).
+    internal: true
+    enable_ipv6: false
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-hqdev
+    ipam:
+      config:
+        - subnet: 172.31.250.0/29
+          gateway: 172.31.250.1
+
+volumes:
+  # Docker-managed named volume for HERMES_HOME. Not a host path. Removed by teardown.sh.
+  hqdev-data:
+
+services:
+  stub-llm:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM node:22-slim
+        COPY stub-llm.mjs /stub/stub-llm.mjs
+        USER 65534:65534
+        CMD ["node", "/stub/stub-llm.mjs"]
+    image: hqdev-stub-llm:local
+    networks:
+      hqdev-net:
+        ipv4_address: 172.31.250.3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    restart: "no"
+
+  hermes-dev:
+    # Built by up.sh from a `git archive` of the pinned Hermes commit (ae2a81ccc00e, v0.23.2),
+    # never from a working tree.
+    image: hqdev-hermes:3b4215785882
+    networks:
+      hqdev-net:
+        ipv4_address: 172.31.250.2
+    depends_on: [stub-llm]
+    volumes:
+      - hqdev-data:/opt/data
+    environment:
+      HERMES_UID: "10000"
+      HERMES_GID: "10000"
+      HERMES_DASHBOARD: "1"
+      HERMES_DASHBOARD_HOST: "0.0.0.0"   # inside the container only; nothing is published
+      HERMES_DASHBOARD_PORT: "9119"
+      HERMES_DASHBOARD_PUBLIC_URL: "https://hq-dev.ourhost.example"
+    command: ["gateway", "run"]
+    # s6-overlay's /init runs as root and drops to the hermes user (docker/s6-rc.d/*/run),
+    # so ALL caps can't be dropped. Keep only what init + s6-setuidgid need.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 1.0
+    pids_limit: 512
+    ulimits:
+      nofile: {soft: 4096, hard: 8192}
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    restart: "no"

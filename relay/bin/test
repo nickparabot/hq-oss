@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# hq-relay test runner. A private venv (relay/.venv, gitignored) with pinned pytest, PyYAML and
+# cryptography, on the host's python3 (the image runs python 3.12; see relay/Dockerfile).
+# Every test runs against a throwaway directory and a fake FCM/OAuth endpoint on loopback: no
+# network, no real credentials.
+#
+#   relay/bin/test          all tests
+#   relay/bin/test -k fcm   a subset
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PY="${HQ_RELAY_PYTHON:-python3}"
+PINS=(pytest==8.3.5 cryptography==44.0.3 pyyaml==6.0.3)
+STAMP="$("$PY" -c 'import sys; print(sys.version.split()[0])') ${PINS[*]}"
+VENV=.venv
+if [[ ! -x "$VENV/bin/python" || "$(cat "$VENV/.hq-stamp" 2>/dev/null)" != "$STAMP" ]]; then
+  rm -rf "$VENV"
+  "$PY" -m venv "$VENV"
+  # env -u PYTHONPATH: an inherited PYTHONPATH (e.g. a Hermes worker's) made pip see the host's
+  # packages and skip cffi in the fresh venv, so cryptography failed to import (C3 host fix).
+  env -u PYTHONPATH "$VENV/bin/python" -m pip install --disable-pip-version-check -q "${PINS[@]}"
+  echo "$STAMP" > "$VENV/.hq-stamp"
+fi
+echo "relay python: $("$VENV/bin/python" -c 'import sys; print(sys.version.split()[0])')"
+export PYTHONDONTWRITEBYTECODE=1
+unset CREDENTIALS_DIRECTORY HQ_RELAY_DB HQ_RELAY_FCM_CREDENTIALS HQ_RELAY_FCM_ENDPOINT
+exec env -u PYTHONPATH "$VENV/bin/python" -m pytest -p no:cacheprovider "$@"

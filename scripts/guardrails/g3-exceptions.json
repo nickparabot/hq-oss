@@ -1,0 +1,3 @@
+{
+  "expo-image-loader": "Android-side image decoding service used by expo-image-picker and expo-image-manipulator (A5). Its platforms list is android only by design: on iOS both modules load images natively, so there is no iOS counterpart to link. Not an Android-only feature."
+}

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# App gateway contract manifest (AC-63): check (default) or --write. See connector/tools/app_contract.py.
+set -euo pipefail
+exec python3 "$(dirname "$0")/../tools/app_contract.py" "$@"

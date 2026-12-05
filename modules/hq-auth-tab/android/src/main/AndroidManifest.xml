@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- A-V1: package visibility (Android 11+) for CustomTabsClient.getPackageName and
+       isAuthTabSupported, which look up browsers that implement the Custom Tabs service. A <queries>
+       entry is not an entry point: nothing is exported and no intent filter is added. -->
+  <queries>
+    <intent>
+      <action android:name="android.support.customtabs.action.CustomTabsService" />
+    </intent>
+  </queries>
+</manifest>

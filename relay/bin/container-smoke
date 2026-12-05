@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Build the relay image and prove the R-RELAY-1 containment conditions on THIS host's Docker:
+# non-root, read-only root fs, no capabilities, limits, the key as a read-only 0400 file owned by
+# the relay user, health, 404 outside the contract, no key material in the image or the logs.
+# Uses a throwaway RSA key generated inside a throwaway volume (never a real FCM key) and
+# --network none (the relay is reached over the container's loopback via docker exec).
+#
+#   relay/bin/container-smoke          build + checks, then remove everything it created
+#   KEEP=1 relay/bin/container-smoke   keep the image (tag printed)
+#
+# Needs Docker. Not part of bin/ci (the host is shared); run it when relay/Dockerfile,
+# relay/docker-compose.yml or relay/hq_relay change, and paste the summary in the PR.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+id="$$"
+TAG="hq-relay:smoke-$id"
+NAME="hq-relay-smoke-$id"
+KEYVOL="hq-relay-smoke-key-$id"
+BADVOL="hq-relay-smoke-bad-$id"
+DATAVOL="hq-relay-smoke-data-$id"
+fails=0
+
+cleanup() {
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker volume rm -f "$KEYVOL" "$BADVOL" "$DATAVOL" >/dev/null 2>&1 || true
+  [[ "${KEEP:-0}" == "1" ]] || docker image rm -f "$TAG" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+ok()   { printf '  ok    %s\n' "$1"; }
+bad()  { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
+check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
+
+echo "== docker build ($TAG)"
+docker build --pull=false -t "$TAG" .
+
+# Throwaway service-account JSON, written as root into a volume, then chowned to the relay user.
+gen_key() {  # $1 volume, $2 mode
+  docker volume create "$1" >/dev/null
+  docker run --rm -u 0 --network none -v "$1":/k --entrypoint python "$TAG" -c '
+import json, os, sys
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+pem = k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                      serialization.NoEncryption()).decode()
+doc = {"type": "service_account", "project_id": "hq-smoke", "private_key_id": "smoke",
+       "private_key": pem, "client_email": "hq-relay@hq-smoke.iam.gserviceaccount.com",
+       "token_uri": "https://oauth2.googleapis.com/token"}
+p = "/k/fcm-service-account.json"
+with open(p, "w") as fh:
+    json.dump(doc, fh)
+os.chown(p, 10001, 10001); os.chmod(p, int(sys.argv[1], 8))
+os.chown("/k", 10001, 10001); os.chmod("/k", 0o500)
+' "$2"
+}
+gen_key "$KEYVOL" 0400
+gen_key "$BADVOL" 0644
+
+# The same runtime constraints as relay/docker-compose.yml.
+run_flags=(--read-only --tmpfs /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+  --cap-drop ALL --security-opt no-new-privileges:true
+  --memory 256m --memory-swap 256m --cpus 0.5 --pids-limit 64 --network none)
+
+echo "== refuses a group/other-readable key"
+set +e
+out="$(docker run --rm "${run_flags[@]}" -v "$BADVOL":/run/secrets:ro "$TAG" serve 2>&1)"; rc=$?
+set -e
+if [[ $rc -eq 2 && "$out" == *"must be 0600"* ]]; then ok "0644 key -> exit 2"; else bad "0644 key (rc=$rc)"; fi
+
+echo "== run"
+docker run -d --name "$NAME" "${run_flags[@]}" --health-interval 2s --health-start-period 2s \
+  -v "$DATAVOL":/data -v "$KEYVOL":/run/secrets:ro "$TAG" >/dev/null
+for _ in $(seq 1 30); do
+  st="$(docker inspect -f '{{.State.Health.Status}}' "$NAME" 2>/dev/null || echo gone)"
+  [[ "$st" == healthy || "$st" == gone ]] && break
+  sleep 1
+done
+[[ "$st" == healthy ]] && ok "HEALTHCHECK healthy" || { bad "HEALTHCHECK ($st)"; docker logs "$NAME" 2>&1 | tail -5; }
+
+echo "== containment"
+insp() { docker inspect -f "$1" "$NAME"; }
+[[ "$(insp '{{.Config.User}}')" == "10001:10001" ]] && ok "image user 10001:10001" || bad "image user"
+[[ "$(docker exec "$NAME" id -u)" == "10001" ]] && ok "process uid 10001" || bad "process uid"
+[[ "$(insp '{{.HostConfig.ReadonlyRootfs}}')" == "true" ]] && ok "read-only rootfs" || bad "rootfs"
+[[ "$(insp '{{.HostConfig.Privileged}}')" == "false" ]] && ok "not privileged" || bad "privileged"
+[[ "$(insp '{{.HostConfig.CapDrop}}')" == *ALL* && "$(insp '{{.HostConfig.CapAdd}}')" == "[]" ]] \
+  && ok "cap_drop ALL, no cap_add" || bad "capabilities"
+[[ "$(docker exec "$NAME" sh -c 'grep CapEff /proc/1/status')" == *0000000000000000 ]] \
+  && ok "effective capabilities 0" || bad "CapEff"
+[[ "$(insp '{{.HostConfig.Memory}}')" == "268435456" ]] && ok "memory 256m" || bad "memory"
+[[ "$(insp '{{.HostConfig.NanoCpus}}')" == "500000000" ]] && ok "cpus 0.5" || bad "cpus"
+check "cannot write /opt/hq-relay" bash -c "! docker exec $NAME sh -c 'echo x > /opt/hq-relay/x'"
+check "cannot write /etc" bash -c "! docker exec $NAME sh -c 'echo x > /etc/x'"
+check "cannot write the key" bash -c "! docker exec $NAME sh -c 'echo x >> /run/secrets/fcm-service-account.json'"
+check "can write /data" docker exec "$NAME" sh -c 'echo x > /data/.w && rm /data/.w'
+[[ "$(docker exec "$NAME" stat -c '%u %a' /data /data/relay.db | tr '\n' ' ')" == "10001 700 10001 600 " ]] \
+  && ok "/data 700, relay.db 600, owned by 10001" || bad "data perms"
+[[ "$(docker exec "$NAME" stat -c '%u %a' /run/secrets/fcm-service-account.json)" == "10001 400" ]] \
+  && ok "key 10001 0400" || bad "key perms"
+check "no docker.sock" bash -c "! docker exec $NAME test -e /var/run/docker.sock"
+
+echo "== routes (over the container's loopback)"
+probe='
+import json, sys, urllib.request, urllib.error
+def call(method, path):
+    req = urllib.request.Request("http://127.0.0.1:8787" + path, method=method,
+                                 data=b"{}" if method == "POST" else None,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status, r.read(), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers)
+s, b, h = call("GET", "/v1/health")
+assert (s, json.loads(b)) == (200, {"ok": True}), (s, b)
+assert "Strict-Transport-Security" in h and h.get("X-Content-Type-Options") == "nosniff"
+for p in ("/", "/v1", "/metrics", "/api/plugins/hq/inbox", "/v1/health/x"):
+    assert call("GET", p)[0] == 404, p
+assert call("POST", "/v1/events")[0] == 401
+print("routes ok")
+'
+check "health {ok:true} + headers; 404 outside the contract; 401 without a key" \
+  docker exec "$NAME" python -c "$probe"
+check "admin CLI as the relay user" docker exec "$NAME" python -m hq_relay admin backends list
+set +e
+out="$(docker exec -u 0 "$NAME" python -m hq_relay admin backends list 2>&1)"; rc=$?
+set -e
+[[ $rc -eq 2 && "$out" == *"refusing to run as root"* ]] && ok "refuses to run as root" || bad "root refusal (rc=$rc)"
+
+echo "== no key material in the image or the logs"
+check "logs: listening line, no key/token" bash -c "
+  l=\"\$(docker logs $NAME 2>&1)\"
+  [[ \"\$l\" == *'listening on 0.0.0.0:8787'* ]] && ! grep -Eq 'PRIVATE KEY|hqrk_|hqre_|private_key' <<<\"\$l\""
+no_keys_in_image() {
+  local found
+  found="$(docker run --rm --network none --entrypoint sh "$TAG" -c '
+    find / -xdev \( -name "*service-account*" -o -name ".env*" -o -name "*.key" -o -name "*.p8" \
+      -o -name "*.p12" \) 2>/dev/null
+    grep -rIlE "BEGIN ([A-Z]+ )?PRIVATE KEY" / --exclude-dir=proc --exclude-dir=sys \
+      --exclude="*.py" 2>/dev/null' || true)"
+  [[ -z "$found" ]] || { echo "$found"; return 1; }
+}
+check "image has no key file and no PEM private key (CA bundles and *.py excepted)" no_keys_in_image
+check "image history has no key material" bash -c \
+  "! docker history --no-trunc $TAG | grep -Eq 'PRIVATE KEY|private_key|hqrk_|hqre_'"
+check "image env has no secret values" bash -c \
+  "! docker inspect -f '{{json .Config.Env}}' $TAG | tr ',' '\\n' | grep -v '\"GPG_KEY=' | grep -Eiq '(KEY|SECRET|TOKEN|PASSWORD|CREDENTIALS)=[^/]'"
+
+echo
+echo "image: $(docker image inspect -f '{{.Id}}' "$TAG" | cut -c1-19)  size: $(docker image inspect -f '{{.Size}}' "$TAG" | awk '{printf "%.0f MB", $1/1e6}')"
+if ((fails)); then echo "container-smoke: $fails check(s) FAILED"; exit 1; fi
+echo "container-smoke: all checks passed"

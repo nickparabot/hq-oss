@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Tenancy and abuse suite (SR-C25, AC-6, AC-85, BR-40) as a scripted pre-release check. Runs the
+# same tests bin/ci runs (tests/test_tenancy.py) and writes a dated report to attach to the release
+# card. No network, no real credentials (fake Composio, throwaway database).
+#
+#   broker/bin/tenancy-check            report to stdout and tmp/broker-tenancy-<UTC date>.txt
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p ../tmp
+out="../tmp/broker-tenancy-$(date -u +%Y%m%dT%H%M%SZ).txt"
+set +e
+{
+  echo "hq-connect broker tenancy suite"
+  echo "commit: $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo ' (dirty)')"
+  echo "run at: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+  echo
+  bin/test -v tests/test_tenancy.py
+} 2>&1 | tee "$out"
+rc=${PIPESTATUS[0]}
+echo "report: $out"
+exit "$rc"

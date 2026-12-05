@@ -1,0 +1,7 @@
+{
+  "name": "hq-auth-tab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HQ D11 A-V1: sign in with Muchiround Visa in an Android Auth Tab (androidx.browser 1.9+, https App Link redirect, result via the Activity Result API), with a Custom Tab + verified App Link fallback. No WebView, no custom scheme. iOS stub (I-slices). TS API: src/platform/auth-tab.ts.",
+  "license": "UNLICENSED"
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Anton D3 N-4 / SR-MC-7: HqShareFileProvider may hand out ONLY copies under cacheDirectory/hq-share/. -->
+<paths>
+  <cache-path name="hq_share" path="hq-share/" />
+</paths>

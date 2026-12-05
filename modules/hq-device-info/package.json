@@ -1,0 +1,7 @@
+{
+  "name": "hq-device-info",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HQ A1 device-security readout: Class 3 biometrics, StrongBox feature and a throwaway StrongBox P-256 probe. Android implementation; iOS stub until I2.",
+  "license": "UNLICENSED"
+}

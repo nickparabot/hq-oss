@@ -1,0 +1,6 @@
+# Runtime dependencies of the relay image (relay/Dockerfile). The standard library does the rest.
+# Regenerate requirements.txt (hash-pinned, installed with pip --require-hashes) with:
+#   uv pip compile requirements.in --generate-hashes --python-version 3.12 \
+#     --python-platform x86_64-unknown-linux-gnu --no-header -o requirements.txt
+# Keep cryptography in step with PINS in relay/bin/test.
+cryptography==44.0.3

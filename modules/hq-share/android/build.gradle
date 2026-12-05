@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.example.hq'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.hqshare"
+  defaultConfig {
+    versionCode 1
+    versionName '0.1.0'
+  }
+}
+
+dependencies {
+  // JVM unit tests (ShareSourceTest, Security A5 B-1 / N-2). Not shipped in the APK.
+  testImplementation 'junit:junit:4.13.2'
+}

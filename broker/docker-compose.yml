@@ -1,0 +1,87 @@
+# hq-connect broker on the prod Coolify server (R-BROKER-1, spike §3.1; D11). Coolify "Docker
+# Compose" build pack, base directory /broker, compose file /docker-compose.yml. Deploying it is gate
+# G3 (Kuda's go, Nick applies); nothing in slice E1 deploys anything.
+#
+# Containment conditions (R-BROKER-1), and where each one is enforced:
+#  1. Own container, own network: one service; no `networks:`, `network_mode` or `external`
+#     network here, so Coolify puts it only on this stack's own network, which the Coolify proxy
+#     joins. "Connect To Predefined Network" stays OFF. No `ports:` (nothing published on the
+#     host); only `expose`.
+#  2. Non-root (10002), read_only root fs, tmpfs /tmp, cap_drop ALL, no-new-privileges, no
+#     privileged, no docker.sock. The only host paths are the three secret files in (4).
+#  3. Own SQLite volume `hq-connect-data` at /data. No database or Redis service.
+#  4. Secrets: host files Nick/Kuda place by hand under /data/hq-connect/secrets/, owner
+#     10002:10002 mode 0400, each bind-mounted read-only. Never in the image, git, build args, env
+#     values, logs or docker inspect (SR-C1, BR-2). Coolify does not manage them.
+#  5. Hostname: set in Coolify on this service as https://<HQC_HOSTNAME>:8790 (G3 picks the name;
+#     proposal connect.hq.ourco.example). The broker answers only its contract routes and /healthz;
+#     every other path is 404 from the broker itself.
+#  6. mem_limit / cpus / pids_limit below.
+#  7. Never deploy this to agentbox or the tenant VPS.
+#  8. Audit off-box (SR-27, SR-C22): the activity table is shipped off-host (E8 / ops).
+# broker/tests/test_container.py checks this file in bin/ci.
+services:
+  hq-connect:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "10002:10002"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    expose:
+      - "8790"
+    environment:
+      # Non-secret settings only (the image sets the same defaults). Secrets are *_FILE paths.
+      HQC_DB: /data/broker.db
+      HQC_HOST: 0.0.0.0
+      HQC_PORT: "8790"
+      HQC_USER_ID_KEY_FILE: /run/secrets/hqc-user-id-key
+      HQC_COMPOSIO_API_KEY_FILE: /run/secrets/composio-api-key
+      HQC_COMPOSIO_WEBHOOK_SECRET_FILE: /run/secrets/composio-webhook-secret
+    volumes:
+      - type: volume
+        source: hq-connect-data
+        target: /data
+      - type: bind
+        source: /data/hq-connect/secrets/hqc-user-id-key
+        target: /run/secrets/hqc-user-id-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data/hq-connect/secrets/composio-api-key
+        target: /run/secrets/composio-api-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data/hq-connect/secrets/composio-webhook-secret
+        target: /run/secrets/composio-webhook-secret
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-m", "hq_broker.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  hq-connect-data:

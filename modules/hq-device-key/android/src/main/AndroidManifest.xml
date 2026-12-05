@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- SR-21: Window.setHideOverlayWindows(true), set app-wide in MainActivity by plugins/with-secure-window.js (normal permission). -->
+  <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+</manifest>

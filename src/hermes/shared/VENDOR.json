@@ -1,0 +1,12 @@
+{
+  "package": "@hermes/shared",
+  "source": "https://github.com/NousResearch/hermes-agent/tree/ae2a81ccc00e9b7c06301523e5bb09608397149c/apps/shared",
+  "tag": "v0.23.2",
+  "sha": "ae2a81ccc00e9b7c06301523e5bb09608397149c",
+  "license": "MIT, Copyright (c) 2025 Nous Research (see LICENSE)",
+  "changes": [
+    "test files removed",
+    "package.json: added exports ./json-rpc-gateway, ./websocket-url, ./gateway-contract; dropped scripts and devDependencies; license field set to MIT"
+  ],
+  "script": "scripts/vendor-hermes-shared.sh"
+}

@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Roll the hq plugin out to Hermes worker profiles (Phase 1a, PR #245 §0.5, gate item 10).
+
+A worker profile that does not load the hq plugin falls back to today's behaviour — the ``-q``
+clarify callback tells the agent to guess — so gate item 10 is "``hermes hq doctor`` confirms the
+hq plugin is enabled in all 11 worker profiles". On today's box **none** of the profiles have it:
+there is no ``profiles/<p>/plugins/hq`` and no ``plugins:`` block, and the ``hq_questions`` toolset
+is not in ``platform_toolsets.cli``.
+
+What this does, per profile (idempotent; dry run unless ``--apply``):
+
+1. ``profiles/<p>/plugins/hq`` -> symlink to the shared install (``--dest``).
+2. ``plugins.enabled`` gains ``hq`` (an existing block keeps its other entries).
+3. ``platform_toolsets.cli`` gains ``hq_questions``.
+4. with ``--feature``: ``hq.blocking_questions.enabled: true`` (+ the default blocking categories).
+   The canary is ``--profiles linus --feature``; the company-wide flip is the same flag, later.
+
+Every edited config is backed up first (``config.yaml.bak-<ts>-hq-questions``) and re-read with
+Hermes' own YAML reader. The script never touches ``~/.hermes/config.yaml`` (the root already has
+``plugins.enabled: [.., hq]``) and never edits a profile it was not asked for.
+
+    connector/bin/rollout-questions                       # dry run, all profiles
+    connector/bin/rollout-questions --profiles linus --feature --apply
+    connector/bin/rollout-questions --apply               # plugin everywhere, feature still off
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SOURCE = REPO / "connector" / "hq"
+DEFAULT_DEST = Path.home() / ".hermes" / "plugins" / "hq"
+EXCLUDE = ("hqtest", "__pycache__")
+BLOCKING_CATEGORIES = ["prod", "spend", "external_publish", "legal", "security",
+                       "data_destruction", "missing_fact"]
+
+
+def hermes_home() -> Path:
+    raw = os.environ.get("HERMES_HOME", "").strip()
+    home = Path(os.path.expanduser(raw)) if raw else Path.home() / ".hermes"
+    if home.parent.name == "profiles" and (home.parent.parent / "config.yaml").exists():
+        return home.parent.parent
+    return home
+
+
+def profiles(root: Path, only: list[str] | None) -> list[str]:
+    pdir = root / "profiles"
+    names = sorted(d.name for d in pdir.iterdir()
+                   if d.is_dir() and not d.name.startswith(".") and d.name not in EXCLUDE)
+    if only:
+        missing = [n for n in only if n not in names]
+        if missing:
+            raise SystemExit(f"unknown profile(s): {', '.join(missing)} (have: {', '.join(names)})")
+        return only
+    return names
+
+
+# ---- YAML: read with Hermes' reader, write with a line editor -------------------------------
+
+def read_yaml(path: Path) -> dict:
+    sys.path.insert(0, str(Path.home() / ".hermes" / "hermes-agent"))
+    from utils import fast_safe_load
+    if not path.is_file():
+        return {}
+    data = fast_safe_load(path.read_text(encoding="utf-8-sig")) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def _block(lines: list[str], key: str) -> tuple[int, int] | None:
+    """``(start, end)`` of a top-level ``key:`` block: the key line plus its indented children."""
+    for i, line in enumerate(lines):
+        if line.rstrip() == f"{key}:" or line.startswith(f"{key}:"):
+            end = i + 1
+            while end < len(lines) and (lines[end].startswith((" ", "\t")) or not lines[end].strip()):
+                if not lines[end].strip():
+                    break
+                end += 1
+            return i, end
+    return None
+
+
+def _child(lines: list[str], start: int, end: int, name: str) -> tuple[int, int] | None:
+    for i in range(start + 1, end):
+        line = lines[i]
+        if line.startswith("  ") and not line.startswith("   ") and line.strip().startswith(f"{name}:"):
+            stop = i + 1
+            while stop < end and (lines[stop].startswith("    ") or not lines[stop].strip()):
+                if not lines[stop].strip():
+                    break
+                stop += 1
+            return i, stop
+    return None
+
+
+def add_list_item(text: str, section: str, child: str, item: str) -> str:
+    """Add ``item`` to ``section.<child>`` (a YAML list), creating the keys if missing."""
+    lines = text.splitlines()
+    block = _block(lines, section)
+    if block is None:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        return text + f"{section}:\n  {child}:\n    - {item}\n"
+    start, end = block
+    sub = _child(lines, start, end, child)
+    if sub is None:
+        lines[end:end] = [f"  {child}:", f"    - {item}"]
+        return "\n".join(lines) + "\n"
+    cstart, cend = sub
+    entries = [ln.strip()[2:].strip() for ln in lines[cstart + 1:cend] if ln.strip().startswith("- ")]
+    if item in entries:
+        return text
+    # A flow-style list on the key line ("cli: [a, b]") is rewritten as a block list.
+    key_line = lines[cstart]
+    if "[" in key_line and "]" in key_line:
+        inner = key_line.split("[", 1)[1].rsplit("]", 1)[0]
+        values = [v.strip().strip("'\"") for v in inner.split(",") if v.strip()]
+        values.append(item)
+        lines[cstart:cend] = [f"  {child}:"] + [f"    - {v}" for v in values]
+        return "\n".join(lines) + "\n"
+    indent = "    "
+    for ln in lines[cstart + 1:cend]:
+        if ln.strip().startswith("- "):
+            indent = ln[: len(ln) - len(ln.lstrip())]
+            break
+    lines[cend:cend] = [f"{indent}- {item}"]
+    return "\n".join(lines) + "\n"
+
+
+def enable_feature(text: str) -> str:
+    """Add ``hq.blocking_questions: {enabled: true, blocking_categories: [...]}`` once."""
+    data = read_yaml_text(text)
+    hq = data.get("hq") if isinstance(data, dict) else None
+    section = hq.get("blocking_questions") if isinstance(hq, dict) else None
+    if isinstance(section, dict) and section.get("enabled") is True:
+        return text
+    lines = text.splitlines()
+    block = _block(lines, "hq")
+    wanted = ["  blocking_questions:", "    enabled: true", "    blocking_categories:"]
+    wanted += [f"      - {c}" for c in BLOCKING_CATEGORIES]
+    if block is None:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        return text + "hq:\n" + "\n".join(wanted) + "\n"
+    start, end = block
+    sub = _child(lines, start, end, "blocking_questions")
+    if sub is not None:
+        cstart, cend = sub
+        lines[cstart:cend] = wanted
+        return "\n".join(lines) + "\n"
+    lines[end:end] = wanted
+    return "\n".join(lines) + "\n"
+
+
+def read_yaml_text(text: str) -> dict:
+    sys.path.insert(0, str(Path.home() / ".hermes" / "hermes-agent"))
+    from utils import fast_safe_load
+    data = fast_safe_load(text) or {}
+    return data if isinstance(data, dict) else {}
+
+
+# ---- actions --------------------------------------------------------------------------------
+
+def deploy(source: Path, dest: Path, apply: bool) -> None:
+    print(f"plugin: {source} -> {dest}")
+    if not apply:
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["rsync", "-a", "--exclude", "__pycache__", "--exclude", "*.pyc", f"{source}/", f"{dest}/"]
+    if shutil.which("rsync") is None:
+        cmd = ["cp", "-a", f"{source}/.", str(dest)]
+    subprocess.run(cmd, check=True)
+
+
+def link(root: Path, name: str, dest: Path, apply: bool) -> str:
+    target = root / "profiles" / name / "plugins" / "hq"
+    state = "ok" if target.is_symlink() and Path(os.readlink(target)) == dest else "needs link"
+    print(f"  {name:10} {target} -> {dest}  [{state}]")
+    if apply and state != "ok":
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and not target.is_symlink():
+            raise SystemExit(f"refusing: {target} exists and is not a symlink")
+        if target.is_symlink():
+            target.unlink()
+        target.symlink_to(dest)
+        state = "linked"
+    return state
+
+
+def edit_config(path: Path, *, feature: bool, apply: bool) -> str:
+    before = path.read_text(encoding="utf-8")
+    after = add_list_item(before, "plugins", "enabled", "hq")
+    after = add_list_item(after, "platform_toolsets", "cli", "hq_questions")
+    if feature:
+        after = enable_feature(after)
+    changed = after != before
+    if changed:
+        parsed = read_yaml_text(after)
+        enabled = (parsed.get("plugins") or {}).get("enabled") or []
+        toolsets = (parsed.get("platform_toolsets") or {}).get("cli") or []
+        if "hq" not in [str(x) for x in enabled]:
+            raise SystemExit(f"{path}: post-edit plugins.enabled does not contain hq")
+        if "hq_questions" not in [str(x) for x in toolsets]:
+            raise SystemExit(f"{path}: post-edit platform_toolsets.cli does not contain hq_questions")
+    if apply and changed:
+        backup = path.with_name(f"config.yaml.bak-{time.strftime('%Y%m%d-%H%M%S')}-hq-questions")
+        shutil.copy2(path, backup)
+        path.write_text(after, encoding="utf-8")
+        print(f"  edited {path} (backup {backup.name})")
+    elif not changed:
+        print(f"  {path}: already configured")
+    else:
+        print(f"  {path}: would edit")
+    return "changed" if changed else "ok"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--profiles", default="", help="comma-separated; default every worker profile")
+    ap.add_argument("--source", default=str(SOURCE), help="plugin source dir")
+    ap.add_argument("--dest", default=str(DEFAULT_DEST), help="shared plugin install")
+    ap.add_argument("--feature", action="store_true",
+                    help="also set hq.blocking_questions.enabled: true (the canary flag)")
+    ap.add_argument("--apply", action="store_true", help="write changes (default: dry run)")
+    args = ap.parse_args(argv)
+    root = hermes_home()
+    only = [p.strip() for p in args.profiles.split(",") if p.strip()] or None
+    names = profiles(root, only)
+    print(f"hq plugin rollout — {root}  ({'APPLY' if args.apply else 'dry run'})")
+    print(f"profiles: {', '.join(names)}")
+    deploy(Path(args.source), Path(args.dest), args.apply)
+    for name in names:
+        link(root, name, Path(args.dest), args.apply)
+        cfg = root / "profiles" / name / "config.yaml"
+        if not cfg.is_file():
+            print(f"  {name:10} no config.yaml, skipped")
+            continue
+        edit_config(cfg, feature=args.feature, apply=args.apply)
+    print()
+    print("next: `hermes hq doctor` (blocking questions section) must say the plugin is enabled in"
+          " every listed profile.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# HQ local CI. Single source of truth for every PR (BRIEF "Workflow").
+# Runs on Linux with no Android SDK, Mac or Apple account. On green it ends with
+# `gh signoff`, which posts a green "signoff" commit status on GitHub
+# (zim-platform convention: CI green -> signoff). Disable with CI_SIGNOFF=0.
+#
+#   bin/ci                    full run + signoff
+#   CI_SIGNOFF=0 bin/ci       full run, no signoff
+#   CI_FRESH_INSTALL=1 bin/ci force `npm ci`
+#   bin/ci --lock-only        take the host lock, hold it HQ_CI_LOCK_HOLD s (default 0), exit
+#
+# One bin/ci per host: two at once (jest + connector e2e + prebuild) get OOM-killed on a 16 GB box.
+# Before any step bin/ci takes an exclusive flock on HQ_CI_LOCK (default ~/.cache/hq-ci.lock in
+# the user's passwd home, so every checkout, worktree and caller shares it), prints who holds it
+# every HQ_CI_LOCK_POLL s (60) and gives up after HQ_CI_LOCK_TIMEOUT s (2700 = 45 min).
+#
+# See docs/CI.md for what each step enforces.
+set -uo pipefail
+
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+
+LOCK_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --lock-only) LOCK_ONLY=1 ;;
+    *) echo "bin/ci: unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
+
+# ---- Host-wide lock ---------------------------------------------------------------------------
+# The passwd home, not $HOME: a caller that rewrites HOME must still meet the same lock.
+USER_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+CI_LOCK="${HQ_CI_LOCK:-${USER_HOME:-$HOME}/.cache/hq-ci.lock}"
+CI_LOCK_TIMEOUT="${HQ_CI_LOCK_TIMEOUT:-2700}"
+CI_LOCK_POLL="${HQ_CI_LOCK_POLL:-60}"
+STEP_PID=""
+
+lock_holder() { head -c 300 "$CI_LOCK" 2>/dev/null | head -n1 || true; }
+
+acquire_lock() {
+  mkdir -p "$(dirname "$CI_LOCK")" || return 1
+  # fd 9 for the life of this shell. The lock goes with the fd, so any exit (including SIGKILL)
+  # releases it. Steps run with fd 9 closed so no leftover child can keep it.
+  exec 9<>"$CI_LOCK" || { echo "bin/ci: cannot open lock file $CI_LOCK" >&2; return 1; }
+  if ! flock -n 9; then
+    local waited=0 chunk holder
+    while :; do
+      holder="$(lock_holder)"; [[ -n "$holder" ]] || holder="? (holder not recorded yet)"
+      echo "waiting for another bin/ci (pid ${holder%% *}: ${holder#* }) - waited ${waited}s of ${CI_LOCK_TIMEOUT}s, lock $CI_LOCK"
+      chunk=$((CI_LOCK_TIMEOUT - waited))
+      ((chunk > CI_LOCK_POLL)) && chunk=$CI_LOCK_POLL
+      if ((chunk <= 0)); then
+        echo "bin/ci: gave up after ${CI_LOCK_TIMEOUT}s waiting for the host CI lock $CI_LOCK (held by pid ${holder%% *})." >&2
+        echo "bin/ci: only one bin/ci may run per host (OOM). Wait for it to finish, or raise HQ_CI_LOCK_TIMEOUT." >&2
+        return 1
+      fi
+      flock -w "$chunk" 9 && break
+      waited=$((waited + chunk))
+    done
+  fi
+  # Same inode, so truncating does not disturb the lock. Never delete the lock file.
+  printf '%s %s since %s\n' "$$" "$ROOT" "$(date -u +%FT%TZ)" > "$CI_LOCK"
+  echo "host CI lock acquired: $CI_LOCK (pid $$)"
+}
+
+# Kill a process and all its descendants (jest workers, pytest's dashboard, prebuild children).
+kill_tree() {
+  local pid="$1" child
+  for child in $(ps -o pid= --ppid "$pid" 2>/dev/null); do kill_tree "$child"; done
+  kill -TERM "$pid" 2>/dev/null || true
+}
+
+on_signal() {
+  trap - INT TERM HUP
+  echo "bin/ci: interrupted; stopping the running step and releasing the host CI lock" >&2
+  [[ -n "$STEP_PID" ]] && kill_tree "$STEP_PID"
+  exit 130
+}
+trap on_signal INT TERM HUP
+
+acquire_lock || exit 1
+
+if ((LOCK_ONLY)); then
+  # Test hook (scripts/ci-lock.test.ts): hold the lock, run no step.
+  sleep "${HQ_CI_LOCK_HOLD:-0}" 9>&- &
+  STEP_PID=$!
+  wait "$STEP_PID"
+  echo "lock-only: releasing"
+  exit 0
+fi
+# -----------------------------------------------------------------------------------------------
+# Agent shells may omit user-local bins (gitleaks, gh extensions live there).
+for d in "$(getent passwd "$(id -u)" | cut -d: -f6)/.local/bin" "$HOME/.local/bin"; do
+  [[ -d "$d" && ":$PATH:" != *":$d:"* ]] && PATH="$d:$PATH"
+done
+export PATH
+export CI=1 EXPO_NO_TELEMETRY=1 EXPO_NO_GIT_STATUS=1 DO_NOT_TRACK=1
+rm -rf tmp/prebuild tmp/export
+mkdir -p tmp
+
+declare -a NAMES=() RESULTS=() TIMES=()
+FAILED=0
+
+step() {
+  local name="$1"
+  shift
+  if ((FAILED)); then
+    NAMES+=("$name"); RESULTS+=("skipped"); TIMES+=("-")
+    return
+  fi
+  printf '\n\033[1m== %s\033[0m\n$ %s\n' "$name" "$*"
+  local start=$SECONDS rc
+  # In the background so a signal reaches on_signal at once (bash defers traps while a foreground
+  # child runs); fd 9 closed so no step outlives bin/ci holding the lock.
+  "$@" 9>&- </dev/null &
+  STEP_PID=$!
+  wait "$STEP_PID"; rc=$?
+  STEP_PID=""
+  if ((rc == 0)); then
+    RESULTS+=("ok")
+  else
+    RESULTS+=("FAILED")
+    FAILED=1
+  fi
+  NAMES+=("$name"); TIMES+=("$((SECONDS - start))s")
+}
+
+install_deps() {
+  local want have
+  want="$(sha256sum package-lock.json | cut -d' ' -f1)"
+  have="$(cat node_modules/.hq-lock-sha256 2>/dev/null || true)"
+  if [[ "${CI_FRESH_INSTALL:-0}" == "1" || "$want" != "$have" ]]; then
+    npm ci --no-audit --no-fund && echo "$want" > node_modules/.hq-lock-sha256
+  else
+    echo "node_modules matches package-lock.json ($want); skipping npm ci"
+  fi
+}
+
+secret_scan() {
+  if command -v gitleaks >/dev/null 2>&1; then
+    gitleaks dir . --config .gitleaks.toml --redact --exit-code 1 --no-banner || return 1
+  else
+    echo "gitleaks not on PATH; falling back to the tracked-file check"
+  fi
+  # Never commit key material or env files, whatever gitleaks says.
+  local bad
+  bad="$(git ls-files -co --exclude-standard | grep -E '(^|/)\.env($|\.)|\.(jks|keystore|p8|p12|pem|key|mobileprovision)$|google-services\.json$|GoogleService-Info\.plist$' | grep -v '\.env\.example$' || true)"
+  if [[ -n "$bad" ]]; then
+    echo "secret files present in the tree:"; echo "$bad"; return 1
+  fi
+}
+
+bundle_both() {
+  rm -rf tmp/export
+  npx expo export --platform android --platform ios --source-maps --output-dir tmp/export
+}
+
+clean_tree() {
+  local dirty
+  dirty="$(git status --porcelain)"
+  if [[ -n "$dirty" ]]; then
+    echo "working tree is not clean (commit first; CI must not leave changes):"
+    echo "$dirty"
+    return 1
+  fi
+  echo "clean at $(git rev-parse --short HEAD)"
+}
+
+step "Setup: npm ci (lockfile)"                  install_deps
+step "Security: secret scan"                    secret_scan
+step "Vendor: @hermes/shared matches the pin"   scripts/vendor-hermes-shared.sh --check
+step "Types: tsc --noEmit"                      npx tsc --noEmit
+step "Lint: eslint (G4, G9, no-console)"        npx eslint --max-warnings 0 .
+step "Tests: jest"                              npx jest --ci
+step "Contract: app gateway manifest (AC-63)"   connector/bin/contract
+step "Connector: pytest (incl. real-dashboard e2e)" connector/bin/test -q
+step "Relay: pytest (fake FCM, real HTTP, container packaging)" relay/bin/test -q
+step "Broker: pytest (fake Composio, tenancy AC-6, container packaging)" broker/bin/test -q
+step "Guard rails: static (G1 G3 G4 G5 G8, ids, OTA rule 7)" node scripts/guardrails.mjs static
+step "G2 ios-bundle + android-bundle: expo export" bundle_both
+step "Licences: lockfile scan + notices drift (AC-61, L-4)" node scripts/licences.mjs --check --export-dir tmp/export
+step "G2 android-prebuild: G6, SR-17, SR-19, exported" node scripts/guardrails.mjs prebuild android
+step "G2 ios-prebuild"                          node scripts/guardrails.mjs prebuild ios
+step "Tree: clean after CI"                     clean_tree
+
+printf '\n\033[1m== Summary (%s)\033[0m\n' "$(git rev-parse --short HEAD)"
+for i in "${!NAMES[@]}"; do
+  printf '  %-8s %6s  %s\n' "${RESULTS[$i]}" "${TIMES[$i]}" "${NAMES[$i]}"
+done
+
+if ((FAILED)); then
+  printf '\n\033[31mSignoff: CI failed. Do not merge.\033[0m Fix the issues and run bin/ci again.\n'
+  exit 1
+fi
+
+if [[ "${CI_SIGNOFF:-1}" == "0" ]]; then
+  printf '\nSignoff skipped (CI_SIGNOFF=0).\n'
+  exit 0
+fi
+
+printf '\n\033[1m== Signoff: all checks green\033[0m\n'
+# gh signoff resolves the branch's push destination (@{push}); `git push origin HEAD` leaves it unset
+# on a branch with no upstream, so a green run used to die on its last line (PR #52). Set it here,
+# not in every caller.
+scripts/signoff-upstream.sh 9>&- || {
+  echo "gh signoff failed: could not set an upstream for this branch."
+  echo "Manual fallback: git push -u origin HEAD && gh signoff"
+  exit 1
+}
+printf '$ gh signoff\n'
+gh signoff 9>&- || {
+  echo "gh signoff failed (is the tree clean and the branch pushed? gh extension install basecamp/gh-signoff)"
+  echo "Manual fallback: git push -u origin HEAD && gh signoff"
+  exit 1
+}

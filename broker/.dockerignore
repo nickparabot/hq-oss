@@ -1,0 +1,8 @@
+# Allowlist: the build context is only the code and the hash-pinned requirements, so no secret file,
+# env file, venv or database can reach the image even by accident (R-BROKER-1 condition 4).
+*
+!hq_broker/
+!hq_broker/**
+!requirements.txt
+**/__pycache__
+**/*.pyc

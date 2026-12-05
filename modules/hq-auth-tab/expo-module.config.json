@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["HqAuthTabModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.hqauthtab.HqAuthTabModule"]
+  }
+}

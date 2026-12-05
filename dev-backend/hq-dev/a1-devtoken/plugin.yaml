@@ -1,0 +1,5 @@
+name: hq-a1-devtoken
+version: 0.1.0
+description: "HQ A1 ONLY. A throwaway dashboard-auth provider for the hq-dev backend so the A1 runtime proof can run before the hq-connector (C1) exists. Verifies one ES256 test token per key (header exactly {alg:ES256,typ:hq-device+jwt}, aud = hq-dev origin, lifetime <= 24 h) against a P-256 key generated inside the container. Refuses to register on any backend whose dashboard.public_url is not https://hq-dev.ourhost.example, or when a basic/password provider is configured. Removed when C1's hq-device provider replaces it (A2)."
+author: Muchiround LLC (Linus)
+kind: backend

@@ -1,0 +1,72 @@
+# hq-relay on the prod Coolify server (R-RELAY-1). Coolify "Docker Compose" build pack,
+# base directory /relay, compose file /docker-compose.yml. Runbook: docs/runbooks/relay-install.md.
+#
+# Containment conditions (BRIEF R-RELAY-1), and where each one is enforced:
+#  1. Own container, own network: one service; no `networks:`, `network_mode` or `external`
+#     network here, so Coolify puts it only on this stack's own network, which the Coolify proxy
+#     joins. "Connect To Predefined Network" stays OFF (that would attach the shared `coolify`
+#     network). No `ports:` (nothing is published on the host); only `expose`.
+#  2. Non-root (10001), read_only root fs, tmpfs /tmp, cap_drop ALL, no-new-privileges, no
+#     privileged, no docker.sock. The only host path is the key file in (4).
+#  3. Own SQLite volume `hq-relay-data` at /data. No database or Redis service.
+#  4. FCM key: a host file Nick/Kuda place by hand, owner 10001:10001 mode 0400, mounted read-only.
+#     Never in the image, git, build args, env values, logs or EAS. Coolify does not manage it.
+#  5. Hostname: set in Coolify on this service as https://<HQ_RELAY_HOSTNAME>:8787 (placeholder;
+#     Nick picks the real name at deploy). The relay answers only the contract routes and
+#     /v1/health; every other path is 404 from the relay itself.
+#  6. mem_limit / cpus / pids_limit below.
+#  7. Unchanged in code: per-backend keys, own-devices only, rate limits, no token/payload logs.
+#  8. Never deploy this to agentbox.
+# relay/tests/test_container.py checks this file in bin/ci.
+services:
+  hq-relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    expose:
+      - "8787"
+    environment:
+      # Non-secret settings only (the image sets the same defaults). No key material, ever.
+      HQ_RELAY_DB: /data/relay.db
+      HQ_RELAY_HOST: 0.0.0.0
+      HQ_RELAY_PORT: "8787"
+      HQ_RELAY_TRUST_PROXY: "1"
+      HQ_RELAY_FCM_CREDENTIALS: /run/secrets/fcm-service-account.json
+    volumes:
+      - type: volume
+        source: hq-relay-data
+        target: /data
+      - type: bind
+        source: /data/hq-relay/secrets/fcm-service-account.json
+        target: /run/secrets/fcm-service-account.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-m", "hq_relay.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  hq-relay-data:

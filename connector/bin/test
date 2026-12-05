@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# hq-connector test runner. Uses the Hermes install's own interpreter and packages (read-only)
+# plus a private venv (connector/.venv, gitignored) that adds pytest. Never installs anything
+# into the Hermes venv, never touches ~/.hermes: every test runs against a throwaway HERMES_HOME
+# under $HQ_TEST_ROOT (default ~/.cache/hq-connector-tests), outside ~/.hermes on purpose.
+# Each run gets its own mkdtemp dir $HQ_TEST_ROOT/run.XXXXXX (pytest basetemp + HERMES_HOME),
+# removed on exit (HQ_KEEP_TEST_RUN=1 keeps it): two runs must never share or wipe each other's
+# e2e dirs (pytest deletes --basetemp at start). HQ_TEST_DRY=1 prints the run dir and exits.
+#
+#   connector/bin/test              all tests, including the real-dashboard e2e test
+#   connector/bin/test -m 'not e2e' skip the e2e test
+#   HERMES_AGENT_DIR=/path ...      test against another Hermes checkout (default ~/.hermes/hermes-agent)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+HERMES_AGENT_DIR="${HERMES_AGENT_DIR:-$HOME/.hermes/hermes-agent}"
+
+export HQ_TEST_ROOT="${HQ_TEST_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/hq-connector-tests}"
+case "$(realpath -m "$HQ_TEST_ROOT")/" in
+  "$(realpath -m "$HOME/.hermes")"/*) echo "HQ_TEST_ROOT must not be under ~/.hermes" >&2; exit 1 ;;
+esac
+mkdir -p "$HQ_TEST_ROOT"
+# Leftovers of runs that died hard (SIGKILL skips the cleanup trap) or that a lingering child kept
+# alive: prune runs older than 2 h. A full day's leftovers reached 13 GB on agentbox and filled the
+# disk (2026-11-17), which turns every later run's sqlite setups into "unable to open database file".
+find "$HQ_TEST_ROOT" -maxdepth 1 -name 'run.*' -type d -mmin +120 -exec rm -rf {} + 2>/dev/null || true
+RUN_DIR="$(mktemp -d "$HQ_TEST_ROOT/run.XXXXXXXX")"
+echo "run dir: $RUN_DIR"
+[[ "${HQ_TEST_DRY:-0}" == "1" ]] && exit 0
+cleanup() {
+  # The run dir can stay busy: a dashboard the e2e could not stop keeps writing under it, so `rm -rf`
+  # answers "Directory not empty". Under `set -e` the failing `||` list aborted the shell INSIDE this
+  # EXIT trap, so a 980-pass suite reported FAILED (2026-11-17). Every risky command is `|| true` and
+  # the function always returns 0; the prune at the top of this script collects what is left behind.
+  if [[ "${HQ_KEEP_TEST_RUN:-0}" == "1" ]]; then return 0; fi
+  rm -rf "$RUN_DIR" 2>/dev/null || true
+  sleep 2
+  rm -rf "$RUN_DIR" 2>/dev/null || true
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 143' TERM HUP
+trap 'exit 130' INT
+# The interpreter the installed `hermes` launcher actually runs (the managed environment named in
+# ~/.hermes/installs/*/facts.json). The checkout's legacy venv/ (3.11) cannot import v0.22.2's
+# tui_gateway (it relies on PEP 649 annotations), so it is only a last-resort fallback.
+resolve_hermes_python() {
+  [[ -n "${HERMES_PYTHON:-}" ]] && { echo "$HERMES_PYTHON"; return; }
+  local f env
+  for f in "$HOME"/.hermes/installs/*/facts.json; do
+    [[ -f "$f" ]] || continue
+    env="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["packages"]["venv"]["environment"])' "$f" 2>/dev/null || true)"
+    [[ -n "$env" && -x "$env/bin/python" ]] && { echo "$env/bin/python"; return; }
+  done
+  echo "$HERMES_AGENT_DIR/venv/bin/python"
+}
+HPY="$(resolve_hermes_python)"
+if [[ ! -x "$HPY" ]]; then
+  echo "connector tests need a Hermes install: $HPY not found (set HERMES_PYTHON / HERMES_AGENT_DIR)" >&2
+  exit 1
+fi
+echo "hermes python: $HPY ($("$HPY" -c 'import sys; print(sys.version.split()[0])'))"
+SITE="$("$HPY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+PYTEST_PIN="pytest==8.3.5"
+STAMP="$("$HPY" -c 'import sys; print(sys.version.split()[0])') $HERMES_AGENT_DIR $SITE $PYTEST_PIN"
+
+VENV=.venv
+if [[ ! -x "$VENV/bin/python" || "$(cat "$VENV/.hq-stamp" 2>/dev/null)" != "$STAMP" ]]; then
+  rm -rf "$VENV"
+  "$HPY" -m venv "$VENV"
+  VSITE="$("$VENV/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+  # Hermes' packages after the venv's own (pytest first); processes Hermes' editable-install .pth.
+  # The checkout itself goes on the path too: the editable finder only maps modules that existed
+  # when it was installed (Hermes' own launcher runs from the checkout).
+  { echo "$HERMES_AGENT_DIR"; echo "import site; site.addsitedir('$SITE')"; } > "$VSITE/zz_hermes_site.pth"
+  "$VENV/bin/python" -m pip install --disable-pip-version-check -q "$PYTEST_PIN"
+  echo "$STAMP" > "$VENV/.hq-stamp"
+fi
+
+export HQ_HERMES_AGENT_DIR="$HERMES_AGENT_DIR"
+unset HERMES_DASHBOARD_PUBLIC_URL HERMES_DASHBOARD_BASIC_AUTH_USERNAME
+# Run inside a Kanban worker, these pin Hermes' Kanban code to the LIVE board. Never in tests.
+for v in $(compgen -e | grep -E '^HERMES_(KANBAN|DELEGATED)' || true); do unset "$v"; done
+# Safety net: any code path that forgets the hermes_home fixture lands here, not in ~/.hermes.
+export HERMES_HOME="$RUN_DIR/default-home"; mkdir -p "$HERMES_HOME"
+export PYTHONDONTWRITEBYTECODE=1
+# Not exec: the EXIT trap removes RUN_DIR afterwards.
+"$VENV/bin/python" -m pytest -p no:cacheprovider --basetemp="$RUN_DIR/pytest" "$@"
