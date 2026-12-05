@@ -18,6 +18,18 @@ HQ is an independent app made by Kudapara (Pty) Ltd. It works with Hermes Agent,
 
 <p align="center"><sub>Home · Project · Chat</sub></p>
 
+<p align="center">
+  <img src="docs/screenshots/light-home.png" width="200" alt="Home in light mode: approvals, agents and chats">
+  &nbsp;
+  <img src="docs/screenshots/light-project.png" width="200" alt="A project in light mode, with a high-risk approval waiting">
+  &nbsp;
+  <img src="docs/screenshots/light-all-projects.png" width="200" alt="All projects sheet">
+  &nbsp;
+  <img src="docs/screenshots/light-new-chat.png" width="200" alt="Start a new chat with any agent">
+</p>
+
+<p align="center"><sub>Light mode · Home · Project · All projects · New chat</sub></p>
+
 ## App (Expo SDK 58, Expo Router)
 
 ```
