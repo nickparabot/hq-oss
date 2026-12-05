@@ -6,6 +6,18 @@ Built by Muchiround agents for Kudapara (Pty) Ltd. MIT licensed (see `LICENSE`).
 
 HQ is an independent app made by Kudapara (Pty) Ltd. It works with Hermes Agent, an open-source project by Nous Research. HQ is not made, endorsed or supported by Nous Research. Hermes Agent and other names are trademarks of their respective owners.
 
+![HQ: approve what they do, from your phone.](docs/play/assets/feature-graphic-1024x500.png)
+
+<p align="center">
+  <img src="docs/play/assets/screenshots/01-home-dark.png" width="250" alt="Home: what needs you, your agents, and a high-risk approval to answer">
+  &nbsp;
+  <img src="docs/play/assets/screenshots/02-project-dark.png" width="250" alt="A project: its chats and automations">
+  &nbsp;
+  <img src="docs/play/assets/screenshots/04-chat-dark.png" width="250" alt="Chat with an agent, answering its question inline">
+</p>
+
+<p align="center"><sub>Home · Project · Chat</sub></p>
+
 ## App (Expo SDK 58, Expo Router)
 
 ```
