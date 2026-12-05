@@ -144,7 +144,8 @@ def test_ac_rm5a_d_groups_approve_still_refuses_always_upstream(hermes_home, mon
         "execution_generation": 3,
         "status": "running",
     }
-    monkeypatch.setattr(driver, "list_tasks", lambda db_path, room_id=None: [live_attempt])
+    # v0.23.4 reads the room's tasks through the service's store and placement, not a db path.
+    monkeypatch.setattr(driver, "list_tasks", lambda store, *, placement=None, room_id=None: [live_attempt])
 
     def _must_not_run(**_kwargs):
         raise AssertionError("an invalid choice reached the approval dispatch")
@@ -158,6 +159,7 @@ def test_ac_rm5a_d_groups_approve_still_refuses_always_upstream(hermes_home, mon
         "_policy_lock": threading.RLock(), "_state_lock": threading.RLock(),
         "_approval_stop_lock": None, "_approval_stop_locks": {},
         "db_path": Path("/nonexistent/rooms.db"),
+        "store": object(), "placement": "shared",
         "_pending_actions": {("room-1", "m1"): pending},
         "rpc": types.SimpleNamespace(approve=_must_not_run),
         "runtime": types.SimpleNamespace(wakeup=lambda: _must_not_run()),

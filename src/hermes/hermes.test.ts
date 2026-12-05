@@ -2,7 +2,7 @@ import { createGatewayClient, gatewayWsUrl, HERMES_PIN, isGatewayWebSocketUrl, J
 
 describe('@hermes/shared vendored facade', () => {
   it('is pinned to the Hermes release the connector declares (BRIEF rule 10)', () => {
-    expect(HERMES_PIN).toEqual({ tag: 'v0.23.2', sha: 'ae2a81ccc00e9b7c06301523e5bb09608397149c' })
+    expect(HERMES_PIN).toEqual({ tag: 'v0.23.4', sha: '3ac54e1012be1784e00a0f23bdfdce46b769675d' })
   })
 
   it('builds wss gateway URLs with no credential in them (SR-9)', () => {

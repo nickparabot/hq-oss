@@ -162,7 +162,8 @@ def add_routes(router: APIRouter, provider: Callable[[], Any], session: Callable
         except _p.ProjectError as exc:
             return refused(device, "create", exc)
         _audit.audit("projects", device_id=device.id, route="create", project_id=project.id, outcome="ok",
-                     result="created" if created else "replayed")
+                     result="created" if created else "replayed",
+                     folder="set" if folder else "none")
         return _ok(project.as_dict(0 if created else _member_count(p, device, project.id)), 201 if created else 200)
 
     @router.patch("/projects/{project_id}")
@@ -195,7 +196,9 @@ def add_routes(router: APIRouter, provider: Callable[[], Any], session: Callable
             project = _p.Projects(p.store).update(device.owner_id, project_id, if_rev=if_rev, changes=changes)
         except _p.ProjectError as exc:
             return refused(device, "update", exc, shown)
-        _audit.audit("projects", device_id=device.id, route="update", project_id=project.id, outcome="ok")
+        _audit.audit("projects", device_id=device.id, route="update", project_id=project.id, outcome="ok",
+                     folder=None if "folder_path" not in changes
+                     else ("cleared" if not changes["folder_path"] else "set"))
         return _ok(project.as_dict(_member_count(p, device, project.id)))
 
     @router.delete("/projects/{project_id}")

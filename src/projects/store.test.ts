@@ -5,8 +5,11 @@
  * unsupported routes hide Projects, moves with Undo (AC-P15), new chat filed with a persisted
  * 24 h retry (AC-P17), stale edits reload (AC-P19), and exactly what is kept at rest (AC-P23).
  */
+import { randomBytes } from 'node:crypto'
+
 import { BackendHttpError } from '../backends/client'
 import type { BackendRecord } from '../backends/store'
+import { ContentCache, MemoryBlobs } from '../storage/vault'
 import { ProjectError, ProjectsStore, RETRY_FOR_MS, type ProjectsApi, type ProjectsCache } from './store'
 
 const A = 'prj_AAAAAAAAAAAAAAAAAAAAAA'
@@ -359,6 +362,36 @@ describe('lifecycle (AC-P19)', () => {
     const { srv, store } = setup()
     ;(srv.api.createProject as jest.Mock).mockRejectedValueOnce(new BackendHttpError(409, 'name_taken'))
     await expect(store.create(record, { name: 'hq' })).rejects.toEqual(new ProjectError('name_taken', 'hq'))
+  })
+})
+
+/** The project screen's cache writes run against the real vault here: ids are what the connector mints. */
+describe('the encrypted content cache (SR-19) as the phone really wires it', () => {
+  const MIXED = 'prj_A1b2C3d4E5f6G7h8I9j0Kl' // `prj_` + secrets.token_urlsafe(16)[:22]: mixed case
+
+  function realCache() {
+    const secrets = new Map<string, string>()
+    return new ContentCache({
+      secrets: {
+        getItemAsync: async (k: string) => secrets.get(k) ?? null,
+        setItemAsync: async (k: string, v: string) => void secrets.set(k, v)
+      },
+      blobs: new MemoryBlobs(),
+      random: (n: number) => new Uint8Array(randomBytes(n))
+    })
+  }
+
+  it('caches the list and a real mixed-case project id\'s chats page; nothing throws, nothing is lost', async () => {
+    const srv = server()
+    srv.state.projects.push(proj(MIXED, 'Mixed'))
+    const store = new ProjectsStore()
+    store.configure({ api: () => srv.api, cache: realCache(), clientRef: () => 'ref_0123456789abcdef', now: () => now })
+
+    await store.load(record)
+    expect(store.get(record.id)).toMatchObject({ status: 'ready', staleAt: null, error: '' })
+    expect(await store.chats(record, MIXED)).toMatchObject({ chats: [{ id: 's-1' }], next: null })
+    // The page came back out of the cache, so the offline copy is real and not a silent no-op.
+    expect(await store.cachedChats(record.id, MIXED)).toMatchObject({ chats: [{ id: 's-1' }], at: now })
   })
 })
 

@@ -60,7 +60,7 @@ describe('CompatGate', () => {
         {CHAT}
       </CompatGate>
     )
-    expect(await screen.findByText('This backend runs Hermes 0.23.0; HQ needs 0.23.2–0.23.x.')).toBeTruthy()
+    expect(await screen.findByText('This backend runs Hermes 0.23.0; HQ needs 0.23.4–0.23.x.')).toBeTruthy()
     expect(screen.queryByText('chat surface')).toBeNull()
     expect(screen.getByText(/Chat with a\.example\.com is off until it is updated/)).toBeTruthy()
     // The way out: switch to another paired backend (not itself), or open this backend's detail.
@@ -72,14 +72,14 @@ describe('CompatGate', () => {
   })
 
   it('warning: drift inside the range renders the chat under a notice', async () => {
-    mockCaps.mockResolvedValue({ hermes: { version: '0.23.2' }, contract: { backend: { match: false, drift: ['x', 'y'] } } })
+    mockCaps.mockResolvedValue({ hermes: { version: '0.23.4' }, contract: { backend: { match: false, drift: ['x', 'y'] } } })
     await render(<CompatGate record={rec('a')}>{CHAT}</CompatGate>)
     expect(await screen.findByText(/differs from the build HQ was tested against \(2 gateway changes\)/)).toBeTruthy()
     expect(screen.getByText('chat surface')).toBeTruthy()
   })
 
   it('in range and matching: just the chat', async () => {
-    mockCaps.mockResolvedValue({ hermes: { version: '0.23.2' }, contract: { backend: { match: true, drift: [] } } })
+    mockCaps.mockResolvedValue({ hermes: { version: '0.23.4' }, contract: { backend: { match: true, drift: [] } } })
     await render(<CompatGate record={rec('a')}>{CHAT}</CompatGate>)
     expect(await screen.findByText('chat surface')).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
@@ -100,7 +100,7 @@ describe('CompatGate', () => {
   })
 
   it('asks /capabilities once per backend (cached across mounts)', async () => {
-    mockCaps.mockResolvedValue({ hermes: { version: '0.23.2' } })
+    mockCaps.mockResolvedValue({ hermes: { version: '0.23.4' } })
     const first = await render(<CompatGate record={rec('a')}>{CHAT}</CompatGate>)
     await screen.findByText('chat surface')
     await first.unmount()
@@ -114,7 +114,7 @@ describe('CompatNotice', () => {
   it('says chat stays off when out of range', async () => {
     mockCaps.mockResolvedValue({ hermes: { version: '0.21.0' } })
     await render(<CompatNotice record={rec('a')} />)
-    expect(await screen.findByText(/runs Hermes 0\.21\.0; HQ needs 0\.23\.2–0\.23\.x\. Chat stays off until the backend is updated\./)).toBeTruthy()
+    expect(await screen.findByText(/runs Hermes 0\.21\.0; HQ needs 0\.23\.4–0\.23\.x\. Chat stays off until the backend is updated\./)).toBeTruthy()
   })
 
   it('renders nothing when in range or unknown', async () => {

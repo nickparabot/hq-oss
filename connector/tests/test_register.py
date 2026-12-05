@@ -30,8 +30,8 @@ def clean_routes():
 def test_manifest_and_version_gate(monkeypatch):
     from hermes_cli import plugins_manifest as pm
     m = pm.parse_manifest_file(PLUGIN_DIR / "plugin.yaml", PLUGIN_DIR, "user", "")
-    assert m.name == "hq" and m.requires_hermes == ">=0.23.2,<0.24" and m.kind == "standalone"
-    monkeypatch.setattr(pm, "running_hermes_version", lambda: "0.23.2")
+    assert m.name == "hq" and m.requires_hermes == ">=0.23.4,<0.24" and m.kind == "standalone"
+    monkeypatch.setattr(pm, "running_hermes_version", lambda: "0.23.4")
     assert pm.requires_hermes_error(m) is None
     monkeypatch.setattr(pm, "running_hermes_version", lambda: "0.24.0")
     assert "requires hermes" in pm.requires_hermes_error(m)

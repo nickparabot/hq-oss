@@ -4,7 +4,7 @@
 # never run silently. Refuses to continue if any isolation check fails.
 set -euo pipefail
 cd "$(dirname "$0")"
-PIN=3b4215785882
+PIN=3ac54e1012be
 SRC="${HERMES_SRC:-$HOME/.hermes/hermes-agent}"
 IMG="hqdev-hermes:$PIN"
 

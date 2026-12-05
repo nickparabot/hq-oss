@@ -144,7 +144,7 @@ def test_byo_7_and_s2_basic_on_public_bind(monkeypatch):
 def test_hermes_version_range(monkeypatch):
     import hermes_cli.plugins_manifest as pm
     cfg = _cfg()
-    for version, bad in (("0.23.2", False), ("0.23.9", False), ("0.24.0", True), ("0.23.1", True), ("0.23.0", True)):
+    for version, bad in (("0.23.4", False), ("0.23.9", False), ("0.24.0", True), ("0.23.3", True), ("0.23.2", True), ("0.23.1", True), ("0.23.0", True)):
         monkeypatch.setattr(pm, "running_hermes_version", lambda v=version: v)
         assert ("hermes_version" in codes(config_findings(load_settings(cfg), cfg, {}), "error")) is bad
 

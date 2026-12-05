@@ -62,7 +62,7 @@ def kit(hermes_home, tmp_path):
     work.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_KANBAN", "HERMES_DELEGATED"))}
     env.update(PATH=f"{bindir}{os.pathsep}{env['PATH']}", HERMES_HOME=str(hermes_home),
-               FAKE_LOG=str(tmp_path / "hermes.log"), FAKE_HERMES_VERSION="0.23.2", FAKE_PY=sys.executable,
+               FAKE_LOG=str(tmp_path / "hermes.log"), FAKE_HERMES_VERSION="0.23.4", FAKE_PY=sys.executable,
                FAKE_SHIM=str(shim), PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(tmp_path))
 
     class Kit:
@@ -70,7 +70,7 @@ def kit(hermes_home, tmp_path):
         log = tmp_path / "hermes.log"
         cwd = work
 
-        def run(self, *args, version="0.23.2", extra_env=None, umask="022", drop_env=()):
+        def run(self, *args, version="0.23.4", extra_env=None, umask="022", drop_env=()):
             e = dict(env, FAKE_HERMES_VERSION=version, **(extra_env or {}))
             for k in drop_env:
                 e.pop(k, None)
@@ -112,7 +112,7 @@ def test_out_of_range_hermes_is_refused_and_nothing_changes(kit, version):
     r = kit.run("--host", HOST, "--apply", version=version)
     assert r.returncode == 3, r.stdout + r.stderr
     shown = version if version != "garbage" else "unknown"
-    assert f"this Hermes is version {shown}; the HQ connector supports Hermes >=0.23.2,<0.24 only" in r.stderr
+    assert f"this Hermes is version {shown}; the HQ connector supports Hermes >=0.23.4,<0.24 only" in r.stderr
     assert "Nothing was changed" in r.stderr
     assert snapshot(kit.home) == before
     assert kit.calls() == ["--version"]

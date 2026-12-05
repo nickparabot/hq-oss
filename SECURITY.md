@@ -43,8 +43,10 @@ authorised to test.
 ## What happens next
 
 - We acknowledge your report within **3 business days**.
-- We tell you whether we can reproduce it, and keep you updated until it is fixed or closed.
-- We ask that you give us reasonable time to ship a fix before you disclose it publicly.
+- We tell you whether we can reproduce it, and keep you updated until it is fixed or closed. We
+  also tell you when a fix ships.
+- We ask that you give us reasonable time to ship a fix before you disclose it publicly. We'll
+  agree a disclosure date with you before any details go public.
 
 We do not run a bug bounty and we do not pay for reports.
 

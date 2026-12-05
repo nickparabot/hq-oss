@@ -24,7 +24,14 @@ const NONCE_BYTES = 12
 const KEY_BYTES = 32
 /** Hard cap per entry (decrypted): the cache is small by design. */
 export const MAX_ENTRY_BYTES = 2 * 1024 * 1024
-const NAME = /^[a-z0-9][a-z0-9._-]{0,95}$/
+/**
+ * Mixed case on purpose: entry names carry connector ids straight (`prj_`, `brf_`, `dec_`,
+ * `ask_`), and the connector mints them with `secrets.token_urlsafe` — base64url, so an id is
+ * as often `prj_A1b2…` as `prj_a1b2…`. A lowercase-only guard here rejects a real project id and
+ * takes the whole screen down with it (the app's half of the bug: `set` threw before its
+ * `.catch` could attach). The guard is about path shape only — no leading dot, no separator.
+ */
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/
 const BACKEND = /^[A-Za-z0-9_-]{1,64}$/
 
 /** expo-secure-store options (only what the cache uses). */
@@ -122,9 +129,15 @@ export class ContentCache {
     }
   }
 
-  set(backendId: string, name: string, value: unknown): Promise<void> {
+  /**
+   * Async even for the guard: a refused name has to be a rejection, so the `.catch` every caller
+   * already hangs on this call actually runs. Thrown synchronously, it skips the `.catch` and the
+   * failure surfaces as the screen's own load error (the "Couldn't load this project … bad cache
+   * name" report). A cache that cannot write is a cache miss, never a failed screen.
+   */
+  async set(backendId: string, name: string, value: unknown): Promise<void> {
     ContentCache.check(backendId, name)
-    return this.chain(backendId, async () => {
+    await this.chain(backendId, async () => {
       if (this.wiped.has(backendId)) return
       const plain = utf8(JSON.stringify(value))
       if (plain.length > MAX_ENTRY_BYTES) throw new Error('cache entry too large')
@@ -139,9 +152,9 @@ export class ContentCache {
     })
   }
 
-  remove(backendId: string, name: string): Promise<void> {
+  async remove(backendId: string, name: string): Promise<void> {
     ContentCache.check(backendId, name)
-    return this.chain(backendId, () => this.deps.blobs.remove(backendId, name))
+    await this.chain(backendId, () => this.deps.blobs.remove(backendId, name))
   }
 
   /** Every entry of a backend, now and for writes already queued (SR-19). */

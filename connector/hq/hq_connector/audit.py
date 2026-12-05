@@ -28,6 +28,10 @@ ALLOWED_FIELDS = frozenset({
     # D9 projects (C.7, A-6): a server-minted or regex-checked project id only. NEVER a project
     # name, a path, or a profile string the client submitted.
     "project_id",
+    # F3 (t_edc83025): whether a projects write set, cleared or left the linked folder. A fixed
+    # vocabulary ("set"/"cleared"/"none"), NEVER the path (A-6) — the record only has to show that
+    # the folder-link state changed, because it decides which AGENTS.md a new chat gets.
+    "folder",
     # 1a blocking questions: ids only (a question's text is never audited, only its id).
     "question_id", "task_id", "board",
     # C-6 room links: opaque ids only. `request_id` is the wait's id (bounded, server-minted) and

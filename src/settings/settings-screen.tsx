@@ -13,18 +13,32 @@ import { StyleSheet, Text, View } from 'react-native'
 
 import { keyErrorMessage } from '../pairing/key-api'
 import { GRACE_CHOICES, graceLabel, useBackgroundGrace, type BackgroundGraceSetting } from './background-grace'
+import { ACCOUNT_DELETION_URL, deleteMyData, deleteMyDataMessage, type DeleteMyDataDeps, type DeleteMyDataProgress, type DeleteMyDataResult } from './delete-my-data'
 import type { ReadAloudSetting } from './read-aloud'
 import { useReadAloud } from './read-aloud'
 import type { ScreenshotSetting } from './screenshots'
 import type { AppLock } from './app-lock'
 import { useAppLock } from '../ui/lock-gate'
 import { Button, Notice } from '../ui'
-import { DetailScreen, Group, ToggleRow, ValueRow } from '../ui/detail'
+import { DetailScreen, Group, InfoRow, NavRow, ToggleRow, ValueRow } from '../ui/detail'
+import { showDialog } from '../ui/dialog'
 import { useThemedStyles, type Theme } from '../ui/theme'
 import { Sheet, SheetRow } from '../ui/sheet'
 import { Toast } from '../ui/toast'
 
-export function SettingsScreen({ setting, readAloud, grace, lock }: { setting: ScreenshotSetting; readAloud?: ReadAloudSetting; grace?: BackgroundGraceSetting; lock?: AppLock }) {
+export function SettingsScreen({
+  setting,
+  readAloud,
+  grace,
+  lock,
+  deletion
+}: {
+  setting: ScreenshotSetting
+  readAloud?: ReadAloudSetting
+  grace?: BackgroundGraceSetting
+  lock?: AppLock
+  deletion?: DeleteMyDataDeps
+}) {
   const st = useThemedStyles(styles)
   const [allowed, setAllowed] = useState<boolean | null>(null)
   const [sheet, setSheet] = useState(false)
@@ -96,6 +110,8 @@ export function SettingsScreen({ setting, readAloud, grace, lock }: { setting: S
             testID="allow-screenshots"
           />
           {lock ? <AppLockRow lock={lock} onSaved={setSnack} /> : null}
+          {/* Play User Data policy: the in-app deletion path. Legal's page names this row exactly. */}
+          {deletion ? <DeleteMyDataRow deps={deletion} /> : null}
         </Group>
         {grace ? <StayConnectedRow setting={grace} onSaved={setSnack} /> : null}
         {readAloud ? <ReadAloudRow setting={readAloud} onError={setSnack} /> : null}
@@ -116,6 +132,90 @@ export function SettingsScreen({ setting, readAloud, grace, lock }: { setting: S
       </Sheet>
 
       <Toast text={snack} onHide={() => setSnack('')} />
+    </>
+  )
+}
+
+/**
+ * Play User Data policy: the in-app deletion path. Removes every backend (the same wipe as Unpair,
+ * for every one of them) and then opens the account-deletion page, which finishes the Muchiround
+ * Visa account half. Nothing runs until the dialog's destructive button.
+ *
+ * The outcome stays on the row (never a toast that disappears): if the page did not open, the
+ * address is selectable and Retry stays on screen.
+ */
+function DeleteMyDataRow({ deps }: { deps: DeleteMyDataDeps }) {
+  const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<DeleteMyDataProgress | null>(null)
+  const [result, setResult] = useState<DeleteMyDataResult | null>(null)
+
+  const run = () => {
+    setBusy(true)
+    setProgress(null)
+    setResult(null)
+    void deleteMyData(deps, setProgress)
+      .then((r) => setResult(r))
+      .finally(() => {
+        setBusy(false)
+        setProgress(null)
+      })
+  }
+
+  const retryPage = () => {
+    setBusy(true)
+    void deps
+      .openAccountPage(ACCOUNT_DELETION_URL)
+      .then((opened) => setResult((r) => (r ? { ...r, accountPageOpened: opened } : r)))
+      .catch(() => undefined)
+      .finally(() => setBusy(false))
+  }
+
+  const confirm = () => {
+    if (busy) return
+    showDialog(
+      'Delete my data?',
+      'Your chats, drafts, files and keys on this phone are deleted, and each connected backend is told to forget it. Your Muchiround Visa account is not deleted here; the page that opens next does that.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete my data', style: 'destructive', onPress: run }
+      ]
+    )
+  }
+
+  const pageMissed = result !== null && !result.accountPageOpened
+  const incomplete = result !== null && (result.listFailed || result.removed < result.paired)
+  const description = busy
+    ? progress
+      ? `Removing ${progress.done} of ${progress.total}…`
+      : 'Removing your data…'
+    : result
+      ? deleteMyDataMessage(result)
+      : "Deletes this phone's HQ data, then opens the account page."
+
+  return (
+    <>
+      <NavRow
+        title="Delete my data"
+        description={description}
+        descriptionTone={busy ? 'waiting' : incomplete || pageMissed ? 'risk' : 'quiet'}
+        onPress={confirm}
+        busy={busy}
+        accessibilityLabel="Delete my data"
+        accessibilityHint="Asks first. Your account deletion finishes on the web page."
+        testID="delete-my-data"
+      />
+      {pageMissed && !busy ? (
+        <>
+          <NavRow
+            title="Account deletion page"
+            value="Retry"
+            onPress={retryPage}
+            accessibilityHint="Opens the page again in your browser"
+            testID="delete-my-data-retry"
+          />
+          <InfoRow label="Page address" value={ACCOUNT_DELETION_URL} tone="waiting" testID="delete-my-data-page-url" />
+        </>
+      ) : null}
     </>
   )
 }

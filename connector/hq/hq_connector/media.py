@@ -56,8 +56,8 @@ MEDIA_ID_RE = re.compile(MEDIA_ID_RE_SRC)
 SESSION_ID_RE = re.compile(MEDIA_SESSION_ID_RE_SRC)
 PROFILE_RE = re.compile(MEDIA_PROFILE_RE_SRC)
 
-# ---- vendored from Hermes v0.23.2 gateway/run.py (pinned by test_media.py) ----------------------
-# :1384 _AUTO_APPEND_MEDIA_TOOL_NAMES, :1414 _JSON_MEDIA_TOOL_PATH_FIELDS, :1418 _TOOL_MEDIA_RE
+# ---- vendored from Hermes v0.23.4 gateway/run.py (pinned by test_media.py) ----------------------
+# :1377 _AUTO_APPEND_MEDIA_TOOL_NAMES, :1407 _JSON_MEDIA_TOOL_PATH_FIELDS, :1411 _TOOL_MEDIA_RE
 PRODUCER_TOOLS = frozenset({"text_to_speech", "text_to_speech_tool", "image_generate"})
 JSON_MEDIA_TOOL_PATH_FIELDS = ("host_image", "image", "agent_visible_image")
 TOOL_MEDIA_RE = re.compile(

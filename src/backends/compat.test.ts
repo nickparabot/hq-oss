@@ -23,8 +23,8 @@ describe('parseVersion', () => {
 })
 
 describe('satisfies', () => {
-  it.each(['0.23.2', '0.23.9', '0.23.99', 'v0.23.2', '0.23.4+local'])('%s is in %s', (v) => expect(satisfies(v, HQ_HERMES_RANGE)).toBe(true))
-  it.each(['0.23.1', '0.23.0', '0.22.9', '0.24.0', '1.0.0', '0.23.1-rc1', 'junk', ''])('%s is out', (v) => expect(satisfies(v)).toBe(false))
+  it.each(['0.23.4', '0.23.9', '0.23.99', 'v0.23.4', '0.23.4+local'])('%s is in %s', (v) => expect(satisfies(v, HQ_HERMES_RANGE)).toBe(true))
+  it.each(['0.23.3', '0.23.2', '0.23.1', '0.23.0', '0.22.9', '0.24.0', '1.0.0', '0.23.1-rc1', 'junk', ''])('%s is out', (v) => expect(satisfies(v)).toBe(false))
 
   it('handles every operator and a two-part bound', () => {
     expect(satisfies('1.2.3', '==1.2.3')).toBe(true)
@@ -41,23 +41,23 @@ describe('satisfies', () => {
 })
 
 describe('describeRange', () => {
-  it('is the "Y–Z" of AC-14', () => expect(describeRange(HQ_HERMES_RANGE)).toBe('0.23.2–0.23.x'))
+  it('is the "Y–Z" of AC-14', () => expect(describeRange(HQ_HERMES_RANGE)).toBe('0.23.4–0.23.x'))
   it('rolls a major bound back', () => expect(describeRange('>=0.9.1,<1.0')).toBe('0.9.1–0.x'))
   it('shows an unusual range as written', () => expect(describeRange('==0.23.1')).toBe('==0.23.1'))
 })
 
 describe('checkCompat', () => {
-  const caps = (over: Partial<Capabilities> = {}): Capabilities => ({ hermes: { version: '0.23.2' }, ...over })
+  const caps = (over: Partial<Capabilities> = {}): Capabilities => ({ hermes: { version: '0.23.4' }, ...over })
 
   it('in range, contract matches: ok, no warning', () => {
-    expect(checkCompat(caps({ contract: { backend: { available: true, match: true, drift: [] } } }))).toEqual({ ok: true, version: '0.23.2', warning: null })
+    expect(checkCompat(caps({ contract: { backend: { available: true, match: true, drift: [] } } }))).toEqual({ ok: true, version: '0.23.4', warning: null })
   })
 
   it('out of range: the AC-14 sentence', () => {
     expect(checkCompat(caps({ hermes: { version: '0.23.0' } }))).toEqual({
       ok: false,
       version: '0.23.0',
-      message: 'This backend runs Hermes 0.23.0; HQ needs 0.23.2–0.23.x.'
+      message: 'This backend runs Hermes 0.23.0; HQ needs 0.23.4–0.23.x.'
     })
     expect(checkCompat(caps({ hermes: { version: 'v0.21.0' } }))).toMatchObject({ ok: false, message: expect.stringContaining('runs Hermes 0.21.0;') })
   })
@@ -65,17 +65,17 @@ describe('checkCompat', () => {
   it('a missing, junk or oversized version blocks without echoing it', () => {
     for (const version of [undefined, 'not-a-version', `0.23.1${'x'.repeat(80)}`]) {
       const c = checkCompat(caps({ hermes: { version } }))
-      expect(c).toMatchObject({ ok: false, message: 'This backend runs Hermes an unknown version; HQ needs 0.23.2–0.23.x.' })
+      expect(c).toMatchObject({ ok: false, message: 'This backend runs Hermes an unknown version; HQ needs 0.23.4–0.23.x.' })
     }
     expect(checkCompat({})).toMatchObject({ ok: false })
   })
 
   it('drift inside the range is a warning, counted', () => {
-    const one = checkCompat(caps({ hermes: { version: '0.23.2' }, contract: { backend: { match: false, drift: ['method sessions.list removed'] } } }))
+    const one = checkCompat(caps({ hermes: { version: '0.23.4' }, contract: { backend: { match: false, drift: ['method sessions.list removed'] } } }))
     expect(one).toEqual({
       ok: true,
-      version: '0.23.2',
-      warning: "This backend's Hermes 0.23.2 differs from the build HQ was tested against (1 gateway change). Some chat features may fail."
+      version: '0.23.4',
+      warning: "This backend's Hermes 0.23.4 differs from the build HQ was tested against (1 gateway change). Some chat features may fail."
     })
     const many = checkCompat(caps({ contract: { backend: { match: false, drift: ['a', 'b', 'c'] } } }))
     expect(many).toMatchObject({ ok: true, warning: expect.stringContaining('(3 gateway changes)') })

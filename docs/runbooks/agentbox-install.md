@@ -34,7 +34,7 @@ Sources (do not re-decide anything here; they win if this runbook disagrees):
 
 | Item | State |
 |---|---|
-| Hermes | v0.23.1 (`3b4215785882`), `~/.hermes/hermes-agent` |
+| Hermes | v0.23.4 (`3ac54e1012be`), `~/.hermes/hermes-agent` |
 | Dashboard | `hermes-dashboard.service` (**user** unit, user `user`) on `127.0.0.1:9119` |
 | Dashboard auth | `auth_required: true`, `auth_providers: ["basic"]` |
 | `dashboard.public_url` | `https://ai.ourhost.example` |
@@ -52,13 +52,13 @@ If any of these differ when you start, stop and ask on the card.
 cd ~/work/hq && git fetch -q origin && git checkout --detach origin/main
 git log -1 --format='%H %s'          # write this SHA on the card: it is what you install
 test -f connector/hq/plugin.yaml && grep requires_hermes connector/hq/plugin.yaml
-# expected: requires_hermes: ">=0.23.2,<0.24"
+# expected: requires_hermes: ">=0.23.4,<0.24"
 ```
 
 ## Step 1: preflight (read-only)
 
 ```bash
-hermes --version | head -1                       # Hermes Agent v0.23.1 ...
+hermes --version | head -1                       # Hermes Agent v0.23.4 ...
 curl -s -H 'Host: ai.ourhost.example' http://127.0.0.1:9119/api/status \
   | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s["auth_required"], s["auth_providers"])'
 # expected: True ['basic']

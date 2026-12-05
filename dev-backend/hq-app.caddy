@@ -1,0 +1,74 @@
+# /etc/caddy/sites.d/hq-app.caddy
+#
+# HQ Webapp — the Hermes Desktop workspace in a browser tab (Hermes 0.23 "Web Access"),
+# added at Kuda's direction 2026-11-17.
+#
+# Version-controlled here since 2026-11-17 (F-1): the drop-in existed only in /etc/caddy/sites.d,
+# so the revert had no reviewed baseline. This file is the reviewed source of truth; the deployed
+# copy is a byte copy of it. Depends on the `hq_log` snippet in 00-hq-allowlist.caddy (the "00-"
+# prefix makes the sites.d glob load the snippets first).
+#
+# Deliberately DIFFERENT from hq.caddy / hq-dev.caddy, because the client is a browser rather
+# than the native app:
+#
+#   * no `import hq_allowlist`. Its matchers key on the app's credential shape
+#     (`Authorization: Bearer *** typ "hq-device+jwt") and on the app's JSON
+#     path/method pairs. The Webapp loads a SPA and authenticates with a session cookie minted
+#     from a one-use sign-in link, so the allowlist would bare-404 the SPA, its assets and the
+#     chat WebSocket.
+#   * no `import hq_headers`. It sets `Content-Security-Policy "default-src 'none'"` and
+#     `Cache-Control "no-store"` — correct for JSON to a native app, fatal to a SPA. The
+#     gateway sets the Webapp's own CSP and caching; the edge adds HSTS only.
+#   * no basic_auth. A shared edge password would sit in front of — and be weaker than — the
+#     Webapp's own one-use sign-in link, and the phone's device token must not meet a basic
+#     prompt (see hq.caddy's SR-1 note).
+#
+# What makes this work is `webapp.public_url: https://hq-app.ourco.example` in
+# ~/.hermes/config.yaml: with it set, the gateway keeps the loopback bind but 302s an
+# unauthenticated tab to /login and mints sign-in links on this origin. Without it the Host
+# header is rejected (400) and the tab is unauthenticated.
+#
+# SECURITY: this adds a public hostname that the mobile edge's default-deny model does not
+# cover. Per the same rule as 00-hq-allowlist.caddy ("changing this file is a security change"),
+# Anton's review is carded. Verified live 2026-11-17: / -> 302 /login, /api/sessions -> 401,
+# /login -> 200, Let's Encrypt cert issued for the name.
+#
+# Anton's SA review of the public Webapp host (2026-11-17, card t_41a0285d, company repo PR #335)
+# PASSED the gate mechanics and FAILED the gate composition: one shared password, no MFA and no
+# edge control in front of a surface that includes /api/host-terminal (a PTY as the server user).
+# The live file reviewed was sha256 89e11c64…4f66c (2003 bytes). Three advisories are folded in
+# here (A-1, A-3); the required edge control (R-1, needs Kuda's decision) and A-2 (connector
+# provider flag, in connector/hq/hq_connector/provider.py) are in the same PR.
+#
+#   * A-3 — the mobile edge's `hq_headers` strips the upstream `Server` banner; this host did not.
+#     `header -Server` matches it, and `header -Via` closes the Caddy fingerprint the same review
+#     named.
+#   * A-1 — the pre-auth /login page is rendered by the gateway and carries no CSP and no
+#     frame-ancestors, unlike the SPA (`webapp_page_policy.page_headers`). A path-scoped policy is
+#     applied at the edge below; the durable fix is in the gateway's login renderer, which is
+#     upstream (`NousResearch/hermes-agent`) and not ours to patch. The policy is scoped to
+#     `path /login` so it cannot narrow the SPA or the WebSocket.
+
+hq-app.ourco.example {
+	import hq_log hq-app-access.log
+	header Strict-Transport-Security "max-age=31536000"
+
+	# A-3: no upstream server banner, no proxy fingerprint (parity with hq_headers).
+	header -Server
+	header -Via
+
+	# A-1: the pre-auth login page only. The page is one server-rendered document: one inline
+	# <style>, one inline <script> (the fetch to /auth/password-login), and brand fonts from
+	# /fonts/*.woff2. Nothing else loads, so default-src 'none' with those four grants is
+	# sufficient and frame-ancestors 'none' / X-Frame-Options DENY stop clickjacking the form.
+	@login path /login
+	header @login {
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	}
+
+	reverse_proxy localhost:9120 {
+		header_up Host "hq-app.ourco.example"
+	}
+}

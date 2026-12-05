@@ -130,6 +130,24 @@ def _within(path: str, root: str) -> bool:
         return False
 
 
+_TMP_PREFIXES = ("/tmp", "/var/tmp", "/dev/shm")  # same set hq.media.extra_roots refuses (media.py)
+
+
+def _world_writable(path: str) -> Optional[str]:
+    """``"world_writable"``/``"unreadable"`` walking ``path`` and its parents, else ``""``."""
+    p = path
+    while True:
+        try:
+            if os.stat(p).st_mode & stat.S_IWOTH:
+                return "world_writable"
+        except OSError:
+            return "unreadable"
+        parent = os.path.dirname(p)
+        if parent == p:
+            return ""
+        p = parent
+
+
 def root_problem(root: str, homes: Optional[list[str]] = None) -> str:
     """Why a configured root can't be used ('' when it can). Named by position in doctor output."""
     homes = _hermes_homes() if homes is None else homes
@@ -146,6 +164,23 @@ def root_problem(root: str, homes: Optional[list[str]] = None) -> str:
         return "filesystem_root"
     if any(_within(real, h) for h in homes):
         return "hermes_home"
+    # F2 (t_edc83025): a root must not be $HOME or an ancestor of it, a shared temp directory or
+    # world-writable — the same shapes `hq.media.extra_roots` already refuses (media.root_problem,
+    # N-1), with the same reason codes so the two allowlists never drift.
+    try:
+        home = os.path.realpath(os.path.expanduser("~"))
+    except (OSError, ValueError):
+        home = ""
+    if home:
+        if real == home:
+            return "home"
+        if _within(home, real):
+            return "contains_home"
+    if any(_within(real, t) for t in _TMP_PREFIXES):
+        return "tmp"
+    why = _world_writable(real)
+    if why:
+        return why
     return ""  # the dot-directory rule applies BELOW a root (HQ-RS-8); the root is the operator's pick
 
 
@@ -309,9 +344,10 @@ def _shape_ok(value: str) -> bool:
 def check_write(value: Any, cfg: Optional[dict] = None) -> str:
     """The realpath to store for a ``folder_path`` write ('' to unlink), or :class:`FolderRefused`.
 
-    Shape first, before any filesystem call (HQ-RS-14); then ``realpath(value)`` must be one of the
-    paths :func:`scan` returns at this moment (A-7). The reason code says which HQ-RS-8 rule failed;
-    it is computed from the resolved path and never contains it (A-6)."""
+    Shape first, before any filesystem call (HQ-RS-14); then ``realpath(value)`` must equal ``value``
+    (a symlinked path is refused) and be one of the paths :func:`scan` returns at this moment (A-7).
+    The reason code says which HQ-RS-8 rule failed; it is computed from the resolved path and never
+    contains it (A-6)."""
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
@@ -325,12 +361,19 @@ def check_write(value: Any, cfg: Optional[dict] = None) -> str:
         real = os.path.realpath(value)
     except (OSError, ValueError):
         raise FolderRefused("folder_bad_path") from None
-    if real in current.paths:
-        return real
+    # F1 (t_edc83025): the symlink test runs BEFORE the membership return. A submitted path that
+    # does not resolve to itself (a symlinked leaf, or any symlinked component) is refused even when
+    # the target is a listed folder: otherwise a work tree swapped for a symlink is silently stored
+    # as the other tree, and the link a human thinks they made is not the one that took effect.
+    # ``normpath`` only folds a trailing or repeated "/" (shape already refused "." and "..").
     why = folder_problem(real, current.roots, _hermes_homes())
-    if not why and real != value:
+    if not why and real != os.path.normpath(value):
         why = "folder_symlink"
-    raise FolderRefused(why or "folder_not_listed")
+    if why:
+        raise FolderRefused(why)
+    if real not in current.paths:
+        raise FolderRefused("folder_not_listed")
+    return real
 
 
 def state(stored: str, current: Optional[Scan] = None) -> Optional[dict]:

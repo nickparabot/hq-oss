@@ -6,7 +6,7 @@ own. Allow about 30 minutes.
 
 ## What you need
 
-- A Linux server running **Hermes 0.23.x (0.23.2 or later)**, as a git install or the official
+- A Linux server running **Hermes 0.23.x (0.23.4 or later)**, as a git install or the official
   Docker image. Other versions are refused (the connector is only verified on this range).
 - A **dedicated hostname** for HQ, e.g. `hq.example.com`, pointing at the server (A record, plus
   AAAA if the server has IPv6). Use it for nothing else.
@@ -143,6 +143,6 @@ left in place.
 - We can't vouch for your host. Your OS, Hermes, Caddy, DNS, firewall, SSH (keys only, no root
   login) and backups are yours, and so is incident response. Back up `<HERMES_HOME>/hq/` like you
   back up `.env`: it holds device keys, the audit log and the relay key.
-- Supported: Hermes `>=0.23.2,<0.24`, Caddy, the allowlist unmodified. Anything else is untested.
+- Supported: Hermes `>=0.23.4,<0.24`, Caddy, the allowlist unmodified. Anything else is untested.
 - Found a vulnerability? Email **security@muchiround.com** (see [`SECURITY.md`](../SECURITY.md) for
   what to include, what's in scope and response times); please don't open a public issue.

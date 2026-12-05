@@ -6,7 +6,7 @@
 #   connector/install.sh --docker CONTAINER [same options]  same, inside the official Docker image
 #
 # What it does:
-#   1. refuses unless `hermes --version` is in the connector's range (>=0.23.2,<0.24) (BYO-1);
+#   1. refuses unless `hermes --version` is in the connector's range (>=0.23.4,<0.24) (BYO-1);
 #   2. copies connector/hq ONLY (BYO-9: never dev-backend/ or the A1 dev-token plugin), plus the
 #      edge allowlist byte-identical (BYO-13), into <HERMES_HOME>/plugins/hq, not group/world-writable (BYO-10),
 #      and into every profile's plugins/ (Hermes discovers plugins per home). An existing copy is
@@ -33,8 +33,8 @@
 # Env: HERMES_HOME (default ~/.hermes; a profile home is mapped to its root).
 set -eu
 
-RANGE_TEXT=">=0.23.2,<0.24"
-MIN_MAJOR=0 MIN_MINOR=23 MIN_PATCH=2 # >= 0.23.2
+RANGE_TEXT=">=0.23.4,<0.24"
+MIN_MAJOR=0 MIN_MINOR=23 MIN_PATCH=4 # >= 0.23.4
 MAX_MAJOR=0 MAX_MINOR=24             # <  0.24
 
 say() { printf '%s\n' "$*"; }
@@ -170,7 +170,7 @@ fi
 # ---- version gate -------------------------------------------------------------------------------
 command -v "$HERMES" >/dev/null 2>&1 || die "\`$HERMES\` is not on PATH (use --hermes CMD)"
 vline=$(hermes_cmd --version 2>/dev/null | head -n 1) || vline=""
-# "Hermes Agent v0.23.2 (2026.11.16) ...": the version is the first "v<x.y.z>" after the name.
+# "Hermes Agent v0.23.4 (2026.9.24) ...": the version is the first "v<x.y.z>" after the name.
 ver=$(printf '%s\n' "$vline" | sed -n 's/^.*[Hh]ermes[^0-9]* v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*$/\1/p')
 in_range=0
 if [ -n "$ver" ]; then
@@ -184,7 +184,7 @@ if [ -n "$ver" ]; then
 fi
 if [ "$in_range" != 1 ]; then
   die "this Hermes is version ${ver:-unknown}; the HQ connector supports Hermes $RANGE_TEXT only.
-Install a Hermes release in that range (for example 0.23.2), then run this again. Nothing was changed." 3
+Install a Hermes release in that range (for example 0.23.4), then run this again. Nothing was changed." 3
 fi
 say "Hermes $ver: supported ($RANGE_TEXT)"
 

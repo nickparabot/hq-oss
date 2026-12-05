@@ -10,6 +10,7 @@ git.
 from __future__ import annotations
 
 import ast
+import json
 import os
 import shutil
 import subprocess
@@ -156,9 +157,12 @@ def test_acp7_a7_write_accepted_only_when_listed_stores_realpath(tree):
         r = write(tree, str(path))
         assert r.status_code == 200, r.text
         assert r.json()["folder"] == {"path": os.path.realpath(path), "label": path.name, "missing": False, "allowed": True}
-    # via the symlinked root: realpath is listed, so it is accepted and the REALPATH is stored
+    # a path that does not resolve to itself is refused, even when it lands on a listed folder:
+    # reaching hq via the symlinked root `link` would store another folder than the one submitted
+    # (F1, t_edc83025: real != value -> folder_symlink, tested before the membership return)
     r = write(tree, str(tree.w / "link" / "hq"))
-    assert r.status_code == 200 and r.json()["folder"]["path"] == os.path.realpath(tree.c / "hq")
+    assert r.status_code == 422 and r.json() == {"error": "folder_not_allowed"}
+    assert '"reason":"folder_symlink"' in audit_text(tree.home)
 
 
 def test_acp7_a7_one_function_builds_the_list_and_checks_the_write():
@@ -379,3 +383,91 @@ def test_a6_audit_never_holds_a_submitted_path(tree):
     text = audit_text(tree.home)
     for needle in (str(tree.c), str(tree.evil), "/srv/very/private", "/etc", "plain"):
         assert needle not in text, needle
+
+
+# ---- F1..F3: Anton's after-the-fact read of D9b (card t_edc83025) ----------------------------------
+
+def test_f1_a_symlink_to_another_listed_folder_is_refused_before_the_membership_return(tree):
+    """F1: ``check_write`` returned on ``real in current.paths`` before the ``real != value`` test,
+    so a listed work tree swapped for a symlink to another listed one was silently stored as the
+    target — the link a human thinks they made is not the one that takes effect (it decides which
+    tree's AGENTS.md lands in a new chat's prompt)."""
+    hq, zim = tree.c / "hq", tree.c / "group" / "zim"
+    assert os.path.realpath(zim) in F.scan().paths          # both are listed work trees
+    shutil.rmtree(hq)
+    os.symlink(zim, hq)                                     # ...and now one is a symlink to the other
+    assert os.path.realpath(hq) == os.path.realpath(zim) in F.scan().paths  # membership alone still passes
+    with pytest.raises(F.FolderRefused) as ei:
+        F.check_write(str(hq))
+    assert ei.value.reason == "folder_symlink"
+    r = write(tree, str(hq))
+    assert r.status_code == 422 and r.json() == {"error": "folder_not_allowed"}
+    text = audit_text(tree.home)
+    assert '"reason":"folder_symlink"' in text
+    assert str(zim) not in text and str(hq) not in text     # A-6: the reason code, never the path
+    # a path that resolves to itself is still accepted (the fix moves a test, it does not refuse links)
+    assert F.check_write(str(zim)) == os.path.realpath(zim)
+    assert F.check_write(str(zim) + "/") == os.path.realpath(zim)  # a trailing "/" is not a retarget
+
+
+def test_f2_root_problem_refuses_home_ancestor_tmp_and_world_writable(tree, tmp_path):
+    """F2: ``root_problem`` accepted roots that ``hq.media.extra_roots`` already refuses
+    (``media.root_problem``), so the same shapes are skipped here with the same reason codes."""
+    from hermes_hq_connector import media as M
+
+    home = os.path.realpath(os.path.expanduser("~"))
+    ww = tmp_path / "ww"
+    ww.mkdir()
+    os.chmod(ww, 0o777)
+    cases = ((home, "home"), (os.path.dirname(home), "contains_home"), ("/tmp", "tmp"),
+             ("/", "filesystem_root"), (str(ww), "world_writable"))
+    for root, why in cases:
+        assert F.root_problem(root) == why, (root, why)
+        assert F.root_problem(root) == M.root_problem(os.path.realpath(root))  # parity, no drift
+    # a dedicated directory under $HOME is the operator's pick and stays usable (agentbox's six roots)
+    assert F.root_problem(str(tree.c)) == ""
+
+    # doctor: one warn, named by position, never by path
+    set_roots(tree.home, [str(tree.c), str(ww), home, "/tmp"])
+    findings = config_findings(load_settings(), profiles={})
+    skipped = [f for f in findings if f.code == "projects_folder_root_skipped"]
+    assert skipped and skipped[0].level == "warn"
+    assert "#2 (world_writable)" in skipped[0].message and "#3 (home)" in skipped[0].message
+    assert "#4 (tmp)" in skipped[0].message and "#1 " not in skipped[0].message
+    for needle in (str(tree.c), str(ww), home, "/tmp"):
+        assert needle not in skipped[0].message, needle
+    # ...and nothing under them can be linked (only the one usable root is left)
+    assert folders_of(tree)["roots"] == ["company"]
+
+
+def test_f3_audit_shows_a_folder_link_was_set_or_cleared(tree):
+    """F3: a folder link decides which tree's AGENTS.md lands in a new chat's prompt, but the audit
+    record could not show it: create recorded only created|replayed and update recorded nothing.
+    A fixed vocabulary now rides on both routes; the path never does (A-6)."""
+    def records(route, pid):
+        out = []
+        for line in audit_text(tree.home).splitlines():
+            rec = json.loads(line)
+            if rec.get("event") == "projects" and rec.get("route") == route and rec.get("project_id") == pid:
+                out.append(rec)
+        return out
+
+    created = tree.call("POST", "projects",
+                        json={"client_ref": "f1" + "0" * 14, "name": "Linked", "folder_path": str(tree.c / "hq")})
+    assert created.status_code == 201
+    pid = created.json()["id"]
+    rec = records("create", pid)[-1]
+    assert rec["result"] == "created" and rec["folder"] == "set"
+
+    plain = tree.create("Unlinked")
+    rec = records("create", plain["id"])[-1]
+    assert rec["result"] == "created" and rec["folder"] == "none"
+
+    r = tree.call("PATCH", f"projects/{pid}", json={"if_rev": 1, "name": "Renamed"})
+    assert r.status_code == 200 and "folder" not in records("update", pid)[-1]
+    r = tree.call("PATCH", f"projects/{pid}", json={"if_rev": 2, "folder_path": ""})
+    assert r.status_code == 200 and records("update", pid)[-1]["folder"] == "cleared"
+    r = tree.call("PATCH", f"projects/{pid}", json={"if_rev": 3, "folder_path": str(tree.c / "hq")})
+    assert r.status_code == 200 and records("update", pid)[-1]["folder"] == "set"
+    text = audit_text(tree.home)
+    assert str(tree.c) not in text and "/hq" not in text

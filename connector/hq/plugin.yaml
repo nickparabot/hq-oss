@@ -3,4 +3,4 @@ version: 0.1.0
 description: "hq-connector: serves the HQ mobile app. Registers the hq-device dashboard-auth provider (ES256 device tokens, pairing via a one-time QR/code), the `hermes hq` CLI, and /api/plugins/hq/ routes."
 author: Muchiround (Kudapara Pty Ltd)
 kind: standalone
-requires_hermes: ">=0.23.2,<0.24"
+requires_hermes: ">=0.23.4,<0.24"

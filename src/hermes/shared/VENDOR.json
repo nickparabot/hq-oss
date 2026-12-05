@@ -1,8 +1,8 @@
 {
   "package": "@hermes/shared",
-  "source": "https://github.com/NousResearch/hermes-agent/tree/ae2a81ccc00e9b7c06301523e5bb09608397149c/apps/shared",
-  "tag": "v0.23.2",
-  "sha": "ae2a81ccc00e9b7c06301523e5bb09608397149c",
+  "source": "https://github.com/NousResearch/hermes-agent/tree/3ac54e1012be1784e00a0f23bdfdce46b769675d/apps/shared",
+  "tag": "v0.23.4",
+  "sha": "3ac54e1012be1784e00a0f23bdfdce46b769675d",
   "license": "MIT, Copyright (c) 2025 Nous Research (see LICENSE)",
   "changes": [
     "test files removed",

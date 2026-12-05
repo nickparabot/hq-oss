@@ -47,9 +47,9 @@ services:
     restart: "no"
 
   hermes-dev:
-    # Built by up.sh from a `git archive` of the pinned Hermes commit (ae2a81ccc00e, v0.23.2),
+    # Built by up.sh from a `git archive` of the pinned Hermes commit (3ac54e1012be, v0.23.4),
     # never from a working tree.
-    image: hqdev-hermes:3b4215785882
+    image: hqdev-hermes:3ac54e1012be
     networks:
       hqdev-net:
         ipv4_address: 172.31.250.2

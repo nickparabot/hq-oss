@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 HERE="$PWD"
 REPO="$(cd ../.. && pwd)"
-PIN=3b4215785882
+PIN=3ac54e1012be
 IMG="hqdev-hermes:$PIN"
 P=hqa1e2e
 STUB="$P-stub" HERMES="$P-hermes" VOL="$P-data"

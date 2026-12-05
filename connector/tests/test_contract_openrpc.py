@@ -5,12 +5,12 @@ Four sources must agree with the pin (``hq_connector/app_contract.json``):
 
 1. the app's own sources: every method, server request and notification it names is pinned;
 2. the vendored ``@hermes/shared`` openrpc the app is built against (pinned tag);
-3. every Hermes **release** tag inside ``>=0.23.2,<0.24`` in the hermes-agent checkout (the
+3. every Hermes **release** tag inside ``>=0.23.4,<0.24`` in the hermes-agent checkout (the
    generated openrpc is committed upstream and kept fresh by Hermes' own CI);
 4. the Hermes this suite runs against: its openrpc re-rendered from the live pydantic contracts
    (not the committed file), and each pinned method registered by a gateway handler.
 
-Canary tags (``v0.23.2+canary.*``) report base version 0.23.2, so the range admits them, but they
+Canary tags (``v0.23.4+canary.*``) report base version 0.23.4, so the range admits them, but they
 are builds of the NEXT release and do drift. They are listed (warning), not failed: a backend on a
 canary is caught at runtime by ``/capabilities.contract.backend.match`` (see ``contract.py``).
 """

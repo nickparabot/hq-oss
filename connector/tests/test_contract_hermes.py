@@ -1,4 +1,4 @@
-"""Contract test: the Hermes v0.23.2 seams the connector relies on still exist with the shapes it
+"""Contract test: the Hermes v0.23.4 seams the connector relies on still exist with the shapes it
 uses. ``requires_hermes`` pins the range; this catches a patch release (or a local checkout) that
 moved one of them. Private seams are checked by source (AST), never by importing
 ``tui_gateway.server``, which takes over stdio at import time.

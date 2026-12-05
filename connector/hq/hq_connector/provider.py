@@ -7,6 +7,9 @@
 * ``verify_token`` recognises only the pairing proof (``typ: hq-pair+jwt``) and only for the
   ``/api/plugins/hq/pair/redeem`` token route; the route handler checks the MAC and redeems.
 * ``supports_password`` is False, so ``/auth/password-login`` can never pair a device.
+* ``interactive_login`` is False: the provider verifies device sessions but has no browser
+  sign-in flow (devices pair with ``hermes hq pair``), so core keeps it out of the login page,
+  ``/api/auth/providers`` and the auto-SSO redirect — no dead "Sign in with HQ device" button.
 """
 from __future__ import annotations
 
@@ -136,6 +139,10 @@ class HqDeviceProvider(DashboardAuthProvider):
     supports_password = False  # SA-3: never pair via /auth/password-login
     supports_token = True  # only for the pair/redeem token route
     supports_session = True  # device access tokens on REST and the ws-ticket mint
+    # A-2 (SA review of the public Webapp host, 2026-11-17): devices pair from the HQ app, so there
+    # is no browser sign-in. interactive_login False keeps core from offering one on the login page
+    # (the button used to render and then 503), while verify_session still admits device tokens.
+    interactive_login = False
 
     def __init__(self, settings: Settings, store: Optional[Store] = None, *,
                  clock: Callable[[], float] = time.time,

@@ -17,7 +17,7 @@ const TOKEN = `${b64url({ alg: 'ES256', typ: 'hq-device+jwt' })}.${b64url({ sub:
 
 type Listener = (event: { data?: unknown; code?: number }) => void
 
-/** A WebSocket double that speaks the tui_gateway JSON-RPC wire like a v0.23.2 backend. */
+/** A WebSocket double that speaks the tui_gateway JSON-RPC wire like a v0.23.4 backend. */
 class FakeGatewaySocket {
   static CONNECTING = 0
   static OPEN = 1

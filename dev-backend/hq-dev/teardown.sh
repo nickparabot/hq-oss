@@ -4,7 +4,7 @@
 # into the Kanban card.
 set -uo pipefail
 cd "$(dirname "$0")"
-PIN=3b4215785882
+PIN=3ac54e1012be
 
 echo "== 1. Containers, network, named volume (HERMES_HOME, device table, sessions), local images"
 docker compose down --volumes --remove-orphans --rmi local

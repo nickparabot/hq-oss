@@ -1,6 +1,6 @@
 """Live-socket kill on revoke (SR-7) and the ws-ticket mint cap (SA-6a).
 
-Hermes v0.23.2 seams used here (pinned by ``requires_hermes`` and covered by the contract tests):
+Hermes v0.23.4 seams used here (pinned by ``requires_hermes`` and covered by the contract tests):
 
 * ``tui_gateway.server._live_transports``: every accepted ``/api/ws`` transport, each with the
   server-stamped ``auth_identity = {user_id, provider}`` and its socket/loop.

@@ -34,6 +34,29 @@ to `/etc/caddy/sites.d/00-hq-allowlist.caddy` (`sha256 d57ba68f…52c6`); the st
 PENDING" sentence in the v1.6 note is left for v1.7 rather than breaking that equality for a comment.
 Docket and reviewer table: `docs/protocol/edge-allowlist-a8-ops.md` (section 2g).
 
+## `hq-app.caddy`: the public Webapp host drop-in (2026-11-17)
+
+Not from the addendum and not part of the hq-dev stack — this is the edge drop-in for
+`hq-app.ourco.example`, the public Hermes Desktop Webapp host Kuda directed on 2026-11-17. It
+lives here because `00-hq-allowlist.caddy` lives here: the deployed file existed only in
+`/etc/caddy/sites.d/`, so the revert had no reviewed baseline (finding **F-1** of
+`security/reviews/2026-11-17-sa-review-public-webapp-host.md`, card `t_41a0285d`, company repo
+PR #335). It defines a site (unlike the allowlist snippet) and imports the `hq_log` snippet from
+`00-hq-allowlist.caddy`.
+
+The file reviewed live was `sha256 89e11c64…4f66c` (2003 bytes). This copy is the **intended**
+state and carries three changes that are not yet deployed — they ship together with the edge
+control under **R-1** once Kuda decides it:
+
+| Change | Finding | Where |
+|---|---|---|
+| `header -Server`, `header -Via` (parity with the mobile edge's `hq_headers`) | A-3 | `hq-app.caddy` |
+| path-scoped CSP + `X-Frame-Options: DENY` on `/login` only | A-1 | `hq-app.caddy` |
+| `HqDeviceProvider.interactive_login = False` — no dead browser sign-in button | A-2 | `connector/hq/hq_connector/provider.py` |
+
+Until that deploy, the deployed edge is still the reviewed `89e11c64…4f66c` baseline. Changing
+this file is a security change, same rule as the allowlist.
+
 | File | From the addendum | A1 change |
 |---|---|---|
 | `00-hq-allowlist.caddy`, `hq-dev.caddy`, `test-matrix.sh` | yes | none |
@@ -80,7 +103,7 @@ hq-dev. For A1 the only provider is `hq-a1-devtoken` instead (still no password 
 1. (Nick, root) SA-1 first if not done. Then SA-12:
    `sudo iptables -I INPUT -i br-hqdev -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP`
 2. (Linus or Nick, as kuda) `cd dev-backend/hq-dev && ./up.sh`
-   (`up.sh` builds `hqdev-hermes:3b4215785882` from `git archive`; the isolation probe must pass.)
+   (`up.sh` builds `hqdev-hermes:3ac54e1012be` from `git archive`; the isolation probe must pass.)
 3. (Nick) DNS + Caddy: see the A1 PR body. Then `./dev-backend/test-matrix.sh https://hq-dev.ourhost.example` from outside.
 4. (Linus or Nick) `./hq-connector.sh install`. In this order it removes any `hq-a1-devtoken`
    plugin and key, copies `connector/hq` into the volume, enables it, restarts, and checks

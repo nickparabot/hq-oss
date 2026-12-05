@@ -3,7 +3,7 @@
  "packages": [
   {
    "name": "@hermes/shared",
-   "version": "v0.23.2",
+   "version": "v0.23.4",
    "license": "MIT",
    "text": 0
   },

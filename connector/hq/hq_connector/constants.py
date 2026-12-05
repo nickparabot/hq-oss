@@ -8,7 +8,7 @@ CONNECTOR_NAME = "hq-connector"
 CONNECTOR_VERSION = "0.1.0"
 PLUGIN_NAME = "hq"  # plugin dir, plugin.yaml name and dashboard mount (/api/plugins/hq/)
 PROVIDER_NAME = "hq-device"
-HERMES_RANGE = ">=0.23.2,<0.24"
+HERMES_RANGE = ">=0.23.4,<0.24"
 
 DEVICE_TYP = "hq-device+jwt"
 PAIR_TYP = "hq-pair+jwt"

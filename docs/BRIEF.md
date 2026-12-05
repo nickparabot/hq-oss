@@ -24,7 +24,7 @@ HQ is a native mobile app for Hermes, Android first and iOS-compatible, plus `hq
 7. **OTA updates must be code-signed (D-7, SR-23), dogfood included.** If the EAS plan lacks signing, ship native APK updates only until a self-hosted signed update server exists. No unsigned OTA. No $199/mo plan.
 8. **Inbox v0 lands in S3 (D-8).**
 9. **App actions never bypass gates (R6).** "Approve merge" is a decision delivered to the agent. The app never calls merge or deploy APIs.
-10. **Connector declares `hermes >=0.23.2,<0.24` (R9)**, with a contract test against `gateway-contract.openrpc.json`.
+10. **Connector declares `hermes >=0.23.4,<0.24` (R9)**, with a contract test against `gateway-contract.openrpc.json`.
 11. **Kuda's phone: Samsung Galaxy S26 Ultra (A-7).** S0 verifies Class 3 biometrics and StrongBox on the device.
 12. **Spend envelope (a):** ≤ $25 one-off, ≤ $30/mo for dogfood. Anything above that needs Nick and Kuda.
 13. **R-SCR-1 (Kuda 2026-10-30, ruled by Nick). Screenshots are a user setting.**

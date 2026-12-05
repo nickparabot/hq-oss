@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parents[2]
 MANIFEST = REPO / "connector" / "hq" / "hq_connector" / "app_contract.json"
 VENDORED_OPENRPC = REPO / "src" / "hermes" / "shared" / "src" / "gateway-contract.openrpc.json"
 VENDOR_JSON = REPO / "src" / "hermes" / "shared" / "VENDOR.json"
-HERMES_RANGE = ">=0.23.2,<0.24"
+HERMES_RANGE = ">=0.23.4,<0.24"
 # Vendored @hermes/shared files that run inside the app and speak the protocol themselves.
 VENDORED_RUNTIME = ("json-rpc-channel.ts", "json-rpc-gateway.ts")
 LITERAL_RE = re.compile(r"""(?<![A-Za-z0-9_$])(['"`])([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*)\1""")

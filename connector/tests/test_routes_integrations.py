@@ -66,9 +66,9 @@ def test_capabilities_reports_integrations_contract_and_no_secrets(http, phone, 
     assert caps["integrations"]["github"] == {"enabled": True, "repos": ["example-org/hq"]}
     assert caps["integrations"]["deploy"]["apps"] == [{"name": "zim-platform", "environment": "production"}]
     assert caps["integrations"]["read_only"] is True and caps["features"]["asks"] is True
-    assert caps["hermes"]["in_range"] is True and caps["hermes"]["supported_range"] == ">=0.23.2,<0.24"
+    assert caps["hermes"]["in_range"] is True and caps["hermes"]["supported_range"] == ">=0.23.4,<0.24"
     c = caps["contract"]
-    assert c["pinned_tag"] == "v0.23.2" and len(c["app_contract_hash"]) == 64
+    assert c["pinned_tag"] == "v0.23.4" and len(c["app_contract_hash"]) == 64
     assert c["backend"]["available"] is True and c["backend"]["match"] is True
     for leak in (SECRET, "coolify.test", "coolify-token", str(tmp_path), "abc123def", "gh_path"):
         assert leak not in r.text

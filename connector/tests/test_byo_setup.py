@@ -166,7 +166,7 @@ def test_out_of_range_hermes_is_refused_and_nothing_is_written(byo, tmp_path, mo
         monkeypatch.setattr(cli_setup, "hermes_version", lambda v=version: v)
         rc, out = run(["--host", HOST, "--apply"])
         assert rc == 2, out
-        assert f"this Hermes is version {version}" in out and ">=0.23.2,<0.24" in out
+        assert f"this Hermes is version {version}" in out and ">=0.23.4,<0.24" in out
         assert "Nothing was changed" in out
         assert snapshot(tmp_path) == before
 

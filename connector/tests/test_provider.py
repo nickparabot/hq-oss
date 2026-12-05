@@ -20,6 +20,26 @@ def test_protocol_compliance_and_flags():
     assert HqDeviceProvider.supports_password is False  # SA-3
     assert HqDeviceProvider.supports_token is True
     assert HqDeviceProvider.supports_session is True
+    assert HqDeviceProvider.interactive_login is False  # A-2: no browser sign-in, no dead button
+
+
+def test_provider_is_not_an_interactive_login(provider):
+    """A-2: every login surface is built from ``list_interactive_providers()``, which keeps only
+    providers whose ``interactive_login`` is truthy. hq-device must be filtered out of it — no dead
+    "Sign in with HQ device" button on /login, nothing advertised by /api/auth/providers — while
+    staying a *session* provider, so its device tokens still verify."""
+    from hermes_cli.dashboard_auth.registry import (
+        list_interactive_providers, list_session_providers, register_global_provider,
+        restore_registration, snapshot_registration)
+
+    name = HqDeviceProvider.name
+    previous = snapshot_registration(name)
+    register_global_provider(provider)
+    try:
+        assert name not in [p.name for p in list_interactive_providers()]
+        assert name in [p.name for p in list_session_providers()]
+    finally:
+        assert restore_registration(name, provider, previous) is True
 
 
 def test_valid_token_yields_device_session(provider, client, paired):

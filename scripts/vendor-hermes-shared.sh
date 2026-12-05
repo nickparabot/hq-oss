@@ -14,8 +14,8 @@
 # declared range, BRIEF rule 10), run the script, review the diff, run bin/ci.
 set -euo pipefail
 
-HERMES_TAG="v0.23.2"
-HERMES_SHA="ae2a81ccc00e9b7c06301523e5bb09608397149c"
+HERMES_TAG="v0.23.4"
+HERMES_SHA="3ac54e1012be1784e00a0f23bdfdce46b769675d"
 HERMES_REPO="${HERMES_AGENT_REPO:-$HOME/.hermes/hermes-agent}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

@@ -66,10 +66,22 @@ describe('ContentCache (AC-54, AC-57, AC-65)', () => {
     expect(await cache.get('b2', 'a')).toBe(2)
   })
 
+  it('accepts the mixed-case names a real id makes (prj_, brf_, dec_ are base64url)', async () => {
+    const { cache, blobs } = setup()
+    const name = 'projects.chats.prj_A1b2C3d4E5f6G7h8I9j0Kl'
+    await cache.set('b1', name, { page: 1 })
+    expect(await cache.get('b1', name)).toEqual({ page: 1 })
+    expect(blobs.map.has(`b1/${name}`)).toBe(true)
+  })
+
   it('refuses path-like names and oversized entries', async () => {
     const { cache } = setup()
     await expect(cache.get('b1', '../x')).rejects.toThrow('bad cache name')
     await expect(cache.get('../b', 'x')).rejects.toThrow('bad cache name')
+    // set/remove must reject too, never throw: every caller writes `…set(…).catch(() => undefined)`
+    // so a synchronous throw skips the handler and lands on the screen as a load error.
+    await expect(cache.set('b1', '../x', 1)).rejects.toThrow('bad cache name')
+    await expect(cache.remove('b1', '../x')).rejects.toThrow('bad cache name')
     await expect(cache.set('b1', 'big', 'x'.repeat(MAX_ENTRY_BYTES))).rejects.toThrow('too large')
   })
 })

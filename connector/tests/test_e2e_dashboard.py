@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -50,6 +51,182 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _port_free(port: int) -> bool:
+    """True if a new server could bind 127.0.0.1:port.
+
+    SO_REUSEADDR makes a lingering TIME_WAIT socket (the residue of the dashboard's own closed
+    connections) bindable — the dashboard sets it too — while a live LISTEN socket on the port still
+    refuses the bind. So this is False exactly while something is still listening.
+    """
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _pids_listening_on(port: int) -> list[int]:
+    """PIDs holding a LISTEN socket on port (Linux /proc scan, no psutil dependency)."""
+    want = f"{port:04X}"
+    inodes: set[str] = set()
+    for proto in ("tcp", "tcp6"):
+        try:
+            rows = Path(f"/proc/net/{proto}").read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            f = row.split()
+            if len(f) < 10 or f[3] != "0A":  # 0A == TCP_LISTEN
+                continue
+            if f[1].rsplit(":", 1)[1].upper() == want:
+                inodes.add(f[9])
+    if not inodes:
+        return []
+    targets = {f"socket:[{i}]" for i in inodes}
+    pids: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fds = list((entry / "fd").iterdir())
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(fd) in targets:
+                    pids.append(int(entry.name))
+                    break
+            except OSError:
+                continue
+    return pids
+
+
+def _stop_dashboard(proc: subprocess.Popen, port: int) -> None:
+    """Stop the dashboard this fixture spawned and prove its port is free.
+
+    The dashboard is launched in its own session (``start_new_session=True``), so the whole tree
+    shares one process group: SIGTERM the group, wait, escalate to SIGKILL. A dashboard that
+    survives holds its port and keeps writing into the throwaway home under the run dir — which is
+    what left stray ``…/connector/… dashboard`` processes for weeks and turned a 980-pass suite into
+    a FAILED step (the runner's EXIT trap could not delete the busy run dir). So this is a hard
+    assertion, not best-effort: if the port is still held, SIGKILL whoever holds it and fail the
+    test rather than leak the process.
+    """
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        pass
+    deadline = time.monotonic() + 15
+    while not _port_free(port) and time.monotonic() < deadline:
+        for pid in _pids_listening_on(port):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        time.sleep(0.25)
+    assert _port_free(port), (
+        f"the dashboard fixture could not free port {port} (pgid {proc.pid}); a process leaked — "
+        f"still listening: {_pids_listening_on(port)}"
+    )
+
+
+def _pids_under(root: Path) -> list[int]:
+    """PIDs whose argv, cwd OR environment ties them to *root* — this fixture's throwaway home.
+
+    A detached child (``start_new_session=True``, reparented to init) is invisible to
+    ``os.killpg`` on the dashboard: it leads its own session. Its argv, cwd and ``HERMES_HOME``
+    are what still tie it to the run. The boot bootstrap's default-plugin installer is exactly
+    that — ``python -I -c … runpy.run_module('hermes_cli.default_plugins')`` (argv names no path,
+    only ``HERMES_HOME=…/<home>`` does), plus the ``pm`` worker and the ``uv``/``g++`` build it
+    runs under that home.
+    """
+    marker = str(root)
+    me = os.getpid()
+    ancestors = set()
+    pid = os.getppid()
+    while pid > 1 and pid not in ancestors:  # never signal the runner that spawned us
+        ancestors.add(pid)
+        try:
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            break
+    pids: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == me or pid in ancestors:
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if marker in argv:
+            pids.append(pid)
+            continue
+        try:
+            if marker in os.readlink(entry / "cwd"):
+                pids.append(pid)
+                continue
+        except OSError:
+            pass
+        try:
+            environ = (entry / "environ").read_bytes().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if f"HERMES_HOME={marker}" in environ:
+            pids.append(pid)
+    return pids
+
+
+def _signal(pid: int, sig: int) -> None:
+    """Signal *pid*; its whole group when it leads one (a detached child does)."""
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+            return
+    except (ProcessLookupError, PermissionError):
+        return
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _stop_strays(root: Path) -> None:
+    """Stop whatever still runs out of the throwaway home, then fail if anything survives.
+
+    The e2e must leave the run dir deletable and the box quiet when ``bin/test`` returns. A
+    detached bootstrap is not in the dashboard's process group, so it gets its own sweep:
+    SIGTERM, wait, SIGKILL, then a hard assertion — the same rule as the port check.
+    """
+    deadline = time.monotonic() + 20
+    signalled = False
+    while time.monotonic() < deadline:
+        strays = _pids_under(root)
+        if not strays:
+            return
+        for pid in strays:
+            _signal(pid, signal.SIGKILL if signalled else signal.SIGTERM)
+        signalled = True
+        time.sleep(0.25)
+    assert not _pids_under(root), (
+        f"processes still running out of the throwaway home {root} after the e2e: "
+        f"{_pids_under(root)} — something detached itself and outlived the test"
+    )
+
+
 @pytest.fixture(scope="module")
 def e2e_home(tmp_path_factory):
     home = tmp_path_factory.mktemp("e2e") / "home"
@@ -69,7 +246,11 @@ def _env(home: Path) -> dict:
     # gateway BLOCK dangerous commands instead of asking for approval, and HERMES_KANBAN_DB pointed
     # the test dashboard at the live board.
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
-    env.update(HERMES_HOME=str(home), PYTHONDONTWRITEBYTECODE="1", NO_COLOR="1")
+    # A throwaway home must not fetch: lazy installs are what the boot bootstrap turns into a
+    # detached `uv`/`g++` build of the default plugin set (t_626c2d9f). e2e_hermes.py no-ops the
+    # spawn as well; this covers every child of the dashboard, including ones it starts after.
+    env.update(HERMES_HOME=str(home), PYTHONDONTWRITEBYTECODE="1", NO_COLOR="1",
+               HERMES_DISABLE_LAZY_INSTALLS="1")
     return env
 
 
@@ -114,13 +295,14 @@ def dashboard(e2e_home):
             time.sleep(0.5)
         yield {"port": port, "base": base, "proc": proc}
     finally:
-        if proc.poll() is None:
-            os.killpg(proc.pid, 15)
-            try:
-                proc.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, 9)
-        log.close()
+        try:
+            _stop_dashboard(proc, port)
+        finally:
+            log.close()
+            # Outside the dashboard's process group: a detached bootstrap
+            # (hermes_cli.default_plugins, its pm worker, its uv/g++ build) writes into this
+            # home long after the test ended. Swept even when the port check failed.
+            _stop_strays(e2e_home)
 
 
 def _http(dashboard):

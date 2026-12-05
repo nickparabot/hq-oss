@@ -9,11 +9,11 @@
  */
 import type { Capabilities } from './client'
 
-export const HQ_HERMES_RANGE = '>=0.23.2,<0.24'
+export const HQ_HERMES_RANGE = '>=0.23.4,<0.24'
 
 type Version = [number, number, number]
 
-/** `0.23.2`, `v0.23.2`, `0.23.2+canary.x` → [0, 23, 2]; pre-releases (`-rc1`) and junk → null. */
+/** `0.23.4`, `v0.23.4`, `0.23.4+canary.x` → [0, 23, 4]; pre-releases (`-rc1`) and junk → null. */
 export function parseVersion(raw: unknown): Version | null {
   if (typeof raw !== 'string') return null
   const m = /^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(\+[0-9A-Za-z.-]+)?$/.exec(raw.trim())
@@ -48,7 +48,7 @@ export function satisfies(version: unknown, range: string = HQ_HERMES_RANGE): bo
   })
 }
 
-/** `>=0.23.2,<0.24` → `0.23.2–0.23.x` (the "Y–Z" of AC-14). */
+/** `>=0.23.4,<0.24` → `0.23.4–0.23.x` (the "Y–Z" of AC-14). */
 export function describeRange(range: string = HQ_HERMES_RANGE): string {
   const lo = /(?:^|,)\s*>=\s*v?(\d+\.\d+\.\d+)/.exec(range)?.[1]
   const hi = /(?:^|,)\s*<\s*v?(\d+)\.(\d+)(?:\.0)?\s*(?:,|$)/.exec(range)

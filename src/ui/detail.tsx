@@ -17,7 +17,7 @@
  */
 import { router } from 'expo-router'
 import type { ReactElement, ReactNode } from 'react'
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View, type RefreshControlProps, type StyleProp, type ViewStyle } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View, type RefreshControlProps, type StyleProp, type ViewStyle } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { FloatingHeader, useFloatingHeaderInset, type HeaderAction } from './buttons'
@@ -251,6 +251,8 @@ export function NavRow({
   descriptionTone,
   value,
   onPress,
+  disabled = false,
+  busy = false,
   accessibilityLabel,
   accessibilityHint,
   testID
@@ -261,24 +263,32 @@ export function NavRow({
   /** A short trailing word ("Change", "Show"). */
   value?: string
   onPress: () => void
+  /** Not available right now: the press does nothing and TalkBack says so. */
+  disabled?: boolean
+  /** Work is running: same as disabled, plus a spinner in place of the chevron. */
+  busy?: boolean
   accessibilityLabel?: string
   accessibilityHint?: string
   testID?: string
 }) {
   const s = useThemedStyles(rowStyles)
+  const { colors } = useTheme()
+  const blocked = disabled || busy
   return (
     <Pressable
       onPress={onPress}
+      disabled={blocked}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? title}
       accessibilityHint={accessibilityHint}
+      accessibilityState={{ disabled: blocked, busy }}
       testID={testID}
-      style={({ pressed }) => [s.row, pressed && s.pressed]}
+      style={({ pressed }) => [s.row, pressed && !blocked && s.pressed, disabled && s.disabled]}
     >
       <RowText title={title} description={description} descriptionTone={descriptionTone} />
       <View style={s.trail}>
         {value ? <Text style={s.value}>{value}</Text> : null}
-        <Icon name="chevronRight" size="sm" color="ink2" />
+        {busy ? <ActivityIndicator size="small" color={colors.ink2} /> : <Icon name="chevronRight" size="sm" color="ink2" />}
       </View>
     </Pressable>
   )
@@ -310,6 +320,7 @@ const rowStyles = (t: Theme) =>
       borderRadius: t.radius.inner
     },
     pressed: { backgroundColor: t.colors.secondary },
+    disabled: { opacity: 0.6 },
     text: { flex: 1, gap: t.space.xxs },
     title: { ...t.type.bodyMedium, color: t.colors.ink },
     description: { ...t.type.callout, color: t.colors.ink2 },

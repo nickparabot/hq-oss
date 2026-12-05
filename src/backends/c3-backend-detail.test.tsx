@@ -94,7 +94,7 @@ function serve(caps: Record<string, unknown>) {
 }
 
 const ON = {
-  hermes: { version: '0.23.2', supported_range: '>=0.23.2,<0.24', in_range: true },
+  hermes: { version: '0.23.4', supported_range: '>=0.23.4,<0.24', in_range: true },
   integrations: {
     github: { enabled: true, repos: ['example-org/hq', 'https://evil.example/x', 'example-org/zim-platform'] },
     deploy: { enabled: true, provider: 'coolify', apps: [{ name: 'zim-web', environment: 'production' }, { name: '/etc/passwd', environment: 'x' }] },
@@ -138,7 +138,7 @@ describe('backend detail: Integrations card', () => {
   })
 
   it('an older connector without integrations: no card', async () => {
-    await open({ hermes: { version: '0.23.2' } })
+    await open({ hermes: { version: '0.23.4' } })
     expect(await screen.findByLabelText('Gateway contract: Not checked')).toBeTruthy()
     expect(screen.queryByText('Integrations')).toBeNull()
   })
@@ -147,7 +147,7 @@ describe('backend detail: Integrations card', () => {
 describe('backend detail: AC-14 and the contract fact', () => {
   it('out of range: the AC-14 sentence, chat stays off', async () => {
     await open({ ...ON, hermes: { version: '0.23.0' } })
-    expect(await screen.findByText('This backend runs Hermes 0.23.0; HQ needs 0.23.2–0.23.x. Chat stays off until the backend is updated.')).toBeTruthy()
+    expect(await screen.findByText('This backend runs Hermes 0.23.0; HQ needs 0.23.4–0.23.x. Chat stays off until the backend is updated.')).toBeTruthy()
   })
 
   it('drift: the warning and the change count', async () => {

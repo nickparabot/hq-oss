@@ -121,7 +121,7 @@ def test_full_pairing_and_device_rest(http):
     assert r.status_code == 200
     caps = r.json()
     assert caps["connector"]["name"] == "hq-connector"
-    assert caps["hermes"]["supported_range"] == ">=0.23.2,<0.24"
+    assert caps["hermes"]["supported_range"] == ">=0.23.4,<0.24"
     assert caps["session"] == {"device_id": device_id, "provider": "hq-device"}
     assert caps["auth"]["public_origin"] == ORIGIN
     r = http.get("/api/plugins/hq/devices", headers=bearer(c.device_token()))
