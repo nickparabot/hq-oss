@@ -23,12 +23,24 @@ def test_health_has_no_data_and_edge_headers(broker):
 
 def test_everything_outside_the_contract_is_404(broker, two_tenants):
     a, _ = two_tenants
-    for path in ("/", "/v1", "/mcp", "/metrics", "/docs", "/openapi.json", "/healthz/x",
+    for path in ("/", "/v1", "/mcp/x", "/metrics", "/docs", "/openapi.json", "/healthz/x",
                  "/v1/events/x", "/composio/webhook", "/v1/apps"):
         for bearer in (None, a.bearer):
             s, body, h, _ = broker.call("GET", path, bearer=bearer)
             assert (s, body) == (404, {"error": "not_found"}), path
             assert h["x-content-type-options"] == "nosniff"
+
+
+def test_connect_routes_are_404_while_the_connect_flow_is_off(broker, two_tenants):
+    """E1-style broker (no HQC_PUBLIC_ORIGIN / Visa clients): every E3 route looks absent."""
+    a, _ = two_tenants
+    for method, path in (("POST", "/v1/challenge"), ("POST", "/v1/devices/enrol"),
+                         ("GET", "/v1/apps"), ("POST", "/v1/connect/start"),
+                         ("POST", "/v1/connections/cn_AAAAAAAAAAAAAAAAAAAAAA/disconnect"),
+                         ("GET", "/c/" + "A" * 43), ("GET", "/v/visa"), ("GET", "/v/oauth")):
+        for bearer in (None, a.bearer):
+            s, body, _, _ = broker.call(method, path, bearer=bearer)
+            assert (s, body) == (404, {"error": "not_found"}), path
 
 
 def test_wrong_method_is_405(broker, two_tenants):

@@ -150,6 +150,32 @@ class DeviceClient:
         payload.update(extra or {})
         return self.compact(VISA_PAIR_HEADER, payload)
 
+    def visa_link_token(self, *, challenge_b64: str, visa_token: str, approval_jwk: Optional[dict] = None,
+                        name: str = "Kuda S26", now: Optional[int] = None, lifetime: int = 60,
+                        extra: Optional[dict] = None) -> str:
+        """SR-43 link step bearer: stage ``link``, signed by the device's EXISTING transport key.
+
+        The payload is the register payload minus nothing: a ``name`` claim is still required by the
+        parser (the phone re-sends the name it already paired with) and is not used by the link.
+        """
+        now = int(time.time()) if now is None else now
+        payload = {"stage": "link", "jwk": self.jwk, "approval_jwk": approval_jwk or self.approval_jwk,
+                   "name": name, "nonce": challenge_b64, "ath": sha256_b64url(visa_token.encode("ascii")),
+                   "aud": self.origin, "iat": now, "exp": now + lifetime, "jti": secrets.token_urlsafe(16)}
+        payload.update(extra or {})
+        return self.compact(VISA_PAIR_HEADER, payload)
+
+    def link_with_visa(self, post, sign_in, approval_jwk: Optional[dict] = None):
+        """The whole link flow: challenge with the existing key -> Visa sign-in -> stage ``link``."""
+        r = post(VISA_CHALLENGE_PATH, {"Authorization": f"Bearer {self.visa_challenge_token()}"}, None)
+        if r.status_code != 201:
+            return r
+        challenge = r.json()["challenge"]
+        tenant_token, id_token = sign_in(self.visa_nonce(challenge))
+        return post(VISA_PAIR_PATH, {"Authorization": "Bearer " + self.visa_link_token(
+            challenge_b64=challenge, visa_token=tenant_token, approval_jwk=approval_jwk)},
+            {"visa_token": tenant_token, "id_token": id_token})
+
     def pair_with_visa(self, post, sign_in, *, name: str = "Ayanda's phone"):
         """The whole phone flow. ``post(path, headers, json)`` returns a response with
         ``status_code``/``json()``; ``sign_in(nonce) -> (tenant_token, id_token)`` stands in for the

@@ -1,0 +1,52 @@
+{
+  "_comment": "The chart block's text rendering, pinned. Read by BOTH implementations: src/chat/artifact.test.ts (chartFallback) and connector/tests/test_chart.py (hq_connector.chart.fallback). A case here that either side renders differently fails that side's suite, so the app and the box can never disagree about what an old client shows.",
+  "rendered": [
+    {
+      "name": "the film's tester feedback: 80 respondents, three attributes, percentages",
+      "spec": {
+        "title": "Tester feedback",
+        "subtitle": "80 respondents, 3 attributes",
+        "unit": "%",
+        "yLabel": "% of respondents",
+        "x": ["Speed", "Reliability", "Support"],
+        "series": [{ "label": "Matters most", "values": [62, 24, 14] }],
+        "annotations": [{ "x": 0, "text": "Speed is the top answer" }]
+      },
+      "fallback": "Tester feedback — 80 respondents, 3 attributes\nMatters most: Speed 62% · Reliability 24% · Support 14%\nNote: Speed is the top answer"
+    },
+    {
+      "name": "two series, decimals rounded half up on both sides",
+      "spec": {
+        "title": "Growth",
+        "subtitle": "two channels",
+        "x": ["Jan", "Feb"],
+        "series": [
+          { "label": "Mobile", "values": [12.5, 0.25] },
+          { "label": "Desktop", "values": [3, 4] }
+        ]
+      },
+      "fallback": "Growth — two channels\nMobile: Jan 12.5 · Feb 0.3\nDesktop: Jan 3 · Feb 4"
+    },
+    {
+      "name": "an unlabelled series with no unit, and the value cap",
+      "spec": {
+        "title": "Zeroes",
+        "x": ["A", "B", "C"],
+        "series": [{ "label": "", "values": [0, 1, 1000000] }]
+      },
+      "fallback": "Zeroes\nA 0 · B 1 · C 1000000"
+    }
+  ],
+  "refused": [
+    { "title": "", "x": ["A"], "series": [{ "label": "s", "values": [1] }] },
+    { "title": "no x", "x": [], "series": [{ "label": "s", "values": [] }] },
+    { "title": "no series", "x": ["A"], "series": [] },
+    { "title": "value count does not match x", "x": ["A", "B"], "series": [{ "label": "s", "values": [1] }] },
+    { "title": "too many x labels", "x": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"], "series": [{ "label": "s", "values": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] }] },
+    { "title": "too many series", "x": ["A"], "series": [{ "label": "1", "values": [1] }, { "label": "2", "values": [1] }, { "label": "3", "values": [1] }, { "label": "4", "values": [1] }, { "label": "5", "values": [1] }] },
+    { "title": "negative value", "x": ["A"], "series": [{ "label": "s", "values": [-1] }] },
+    { "title": "value above the cap", "x": ["A"], "series": [{ "label": "s", "values": [1000001] }] },
+    { "title": "annotation out of range", "x": ["A"], "series": [{ "label": "s", "values": [1] }], "annotations": [{ "x": 1, "text": "n" }] },
+    { "title": "too many annotations", "x": ["A"], "series": [{ "label": "s", "values": [1] }], "annotations": [{ "x": 0, "text": "a" }, { "x": 0, "text": "b" }, { "x": 0, "text": "c" }] }
+  ]
+}

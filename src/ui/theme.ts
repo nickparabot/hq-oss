@@ -30,6 +30,12 @@ export interface Colors {
   ink: string
   ink2: string
   ink3: string
+  /**
+   * The fourth neutral step: graphics only (chart series 4 and marks that must stay distinct from
+   * ink-3 without opacity). It clears WCAG 1.4.11 (3:1) on the surface in both themes
+   * (theme.test.ts); it is NOT a text tier and never carries body text.
+   */
+  ink4: string
   /** The one primary action per screen: an ink pill with a canvas-white label. */
   primary: string
   onPrimary: string
@@ -65,6 +71,7 @@ const LIGHT: Colors = {
   ink: '#111111',
   ink2: '#5C5C5C',
   ink3: '#6B6B6B',
+  ink4: '#838380',
   primary: '#111111',
   onPrimary: '#FFFFFF',
   secondary: '#E8E8E5',
@@ -86,6 +93,7 @@ const DARK: Colors = {
   ink: '#F2F2EF',
   ink2: '#A3A39F',
   ink3: '#8E8E8A',
+  ink4: '#6A6A66',
   primary: '#F2F2EF',
   onPrimary: '#111111',
   secondary: '#2E2E2C',

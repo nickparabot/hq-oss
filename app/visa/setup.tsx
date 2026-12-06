@@ -4,8 +4,11 @@
  *
  * review -> (org MFA 403 -> "Set up two-step sign-in") -> Class 3 fingerprint + keys -> connector
  * challenge -> Visa sign-in bound to this key -> tenant token -> POST /pair/visa -> waiting:
- *  - owner's first phone: "Muchiround will call you to confirm this phone" (ops, 30 min, Q-3a);
- *  - staff / viewer / the owner's next phone: "Waiting for the owner … to approve" (10 min, SR-41).
+ *  - staff / viewer / the owner's next phone: "Waiting for the owner … to approve" (10 min, SR-41),
+ *    with a live countdown;
+ *  - legacy "approver: ops" (spec 4.F): honest copy, no call promised, same countdown.
+ * The countdown hitting zero, or the poll timing out, lands on "This request expired" with
+ * "Start again" and deletes the pending record and both keys (spec 4.E, AC-FO-8; PO-3/PO-4/PO-5).
  * Leaving the waiting screen deletes the pending record and both keys (AC-91), as CLI pairing does.
  *
  * FLAG_SECURE (AC-82): the screen shows the phone's code and the account's business.
@@ -16,21 +19,21 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { appFetch, backendStore, clientFor, deviceKeys, forgetBackend } from '../../src/backends'
-import { waitForActivation } from '../../src/backends/client'
+import { BackendHttpError, waitForActivation } from '../../src/backends/client'
 import type { BackendRecord, BackendStore } from '../../src/backends/store'
 import { createLogger } from '../../src/log'
 import { keyErrorCode, keyErrorMessage } from '../../src/pairing/key-api'
 import { PairingInputError, canonicalDeviceName } from '../../src/pairing/protocol'
 import { Button, Notice, styles, usePalette } from '../../src/ui'
 import { withSecureSurface } from '../../src/ui/secure-surface'
-import { PendingApproval, SetupDone, SetupFailed, SetupReview, TwoStepRequired } from '../../src/ui/visa-pair'
+import { PendingApproval, PendingExpired, RecoveryReady, SetupDone, SetupFailed, SetupReview, TwoStepRequired, whenLabel } from '../../src/ui/visa-pair'
 import { visa, VisaError, visaErrorText } from '../../src/visa'
 import { clearBusiness, peekBusiness, type Business } from '../../src/visa/businesses'
 import { VisaPairError, checkBusinessAccess, prepareVisaPairing, redeemVisaPairing, visaPairErrorText, type VisaPairDeps } from '../../src/visa/pair'
 
 const log = createLogger('visa-pair')
 
-type Phase = 'review' | 'working' | 'two_step' | 'pending' | 'done' | 'failed'
+type Phase = 'review' | 'working' | 'two_step' | 'pending' | 'recovery_ready' | 'expired' | 'done' | 'failed'
 
 function defaultName(): string {
   const caps = deviceKeys.capabilities()
@@ -62,19 +65,50 @@ export function VisaSetup({ business, deps }: { business: Business; deps: VisaPa
   const [error, setError] = useState('')
   const [record, setRecord] = useState<BackendRecord | null>(null)
   const [busy, setBusy] = useState(false)
+  const [checkNotice, setCheckNotice] = useState<{ tone: 'warn' | 'error'; text: string } | null>(null)
   const cancelled = useRef(false)
-  // A registered record that is not active yet: leaving the screen wipes it (AC-91, N-14).
+  // A registered record that is not active yet: leaving the screen wipes it (AC-91, N-14) — except
+  // a recovery (AC-104), which waits 72 h and must survive the app being closed.
   const unconfirmed = useRef<BackendRecord | null>(null)
+  // Bumped by every attempt (and by "Start again"), so a straggling poll from an older attempt
+  // cannot move the screen after the window lapsed (AC-FO-8).
+  const attempt = useRef(0)
+  const expired = useRef(false)
 
   useEffect(
     () => () => {
       cancelled.current = true
       const rec = unconfirmed.current
       unconfirmed.current = null
-      if (rec) forgetBackend(rec).catch((e: unknown) => log.error('pending cleanup failed', e))
+      if (rec && rec.approver !== 'recovery') forgetBackend(rec).catch((e: unknown) => log.error('pending cleanup failed', e))
     },
     []
   )
+
+  /**
+   * Spec 4.E / AC-FO-8: the window lapsed. The request is closed whether the deadline passed under
+   * our eyes or the network dropped, so the local record and both keys go now and the user gets a
+   * named screen instead of a generic failure that says "contact Kudapara".
+   *
+   * AC-104 is the exception: a recovery is approved by nobody and activates at the deadline, so
+   * there is nothing to close and nothing to delete. The record and its keys stay, and the screen
+   * offers the one check that finishes it.
+   */
+  const expire = async (rec: BackendRecord | null) => {
+    if (expired.current) return
+    expired.current = true
+    attempt.current += 1
+    const target = rec ?? unconfirmed.current ?? record
+    if (target?.approver === 'recovery') {
+      setRecord(target)
+      setPhase('recovery_ready')
+      return
+    }
+    unconfirmed.current = null
+    if (target) await forgetBackend(target).catch((e: unknown) => log.error('expired cleanup failed', e))
+    setRecord(null)
+    setPhase('expired')
+  }
 
   const fail = (e: unknown, back: Phase) => {
     log.warn('visa set-up failed', { reason: errorCode(e) })
@@ -91,6 +125,8 @@ export function VisaSetup({ business, deps }: { business: Business; deps: VisaPa
   const setUp = async () => {
     setError('')
     setPhase('working')
+    const mine = ++attempt.current
+    const stale = () => cancelled.current || attempt.current !== mine
     try {
       // Step 0 first: an account without two-step sign-in never gets keys or a fingerprint prompt.
       await checkBusinessAccess(business, deps.visa)
@@ -100,9 +136,9 @@ export function VisaSetup({ business, deps }: { business: Business; deps: VisaPa
         description: business.role === 'owner' ? `This phone will be able to do anything you can do on ${business.name}.` : `This phone joins ${business.name}.`,
         cancel: 'Cancel'
       })
-      if (cancelled.current) return
+      if (stale()) return
       const out = await redeemVisaPairing(business, prepared, deps)
-      if (cancelled.current) {
+      if (stale()) {
         await forgetBackend(out.record)
         return
       }
@@ -114,25 +150,38 @@ export function VisaSetup({ business, deps }: { business: Business; deps: VisaPa
       }
       unconfirmed.current = out.record
       setPhase('pending')
+      if (out.approver === 'recovery') {
+        // AC-104: nobody approves this one — it becomes an owner phone when the 72 h are up, and
+        // it may be closed and reopened in the meantime (cancelPending keeps the record).
+        return
+      }
       const result = await waitForActivation(clientFor(out.record), {
         intervalMs: 3000,
         timeoutMs: Math.max(0, out.pendingUntil * 1000 - Date.now()),
-        isCancelled: () => cancelled.current
+        isCancelled: () => stale()
       })
-      if (cancelled.current) return
-      unconfirmed.current = null
+      // A lapse (or a start-again) already took this screen to the expired state.
+      if (stale() || expired.current) return
       if (result === 'active') {
+        unconfirmed.current = null
         await deps.store.update(out.record.id, { status: 'active', pendingUntil: undefined })
         setPhase('done')
-      } else {
-        await forgetBackend(out.record)
-        setError("This phone wasn't confirmed. Try again, or contact Kudapara.")
-        setPhase('failed')
+      } else if (result === 'timeout') {
+        await expire(out.record)
       }
     } catch (e) {
+      if (stale()) return
       const terminal = e instanceof VisaPairError && ['visa_disabled', 'owner_not_enrolled', 'owner_recovery_unsupported', 'not_member', 'rejected', 'kid_unknown'].includes(e.code)
       fail(e, terminal ? 'failed' : 'review')
     }
+  }
+
+  /** AC-FO-8: "Start again" from the expired screen runs a fresh request, not a dead end. */
+  const startAgain = () => {
+    expired.current = false
+    cancelled.current = false
+    setError('')
+    void setUp()
   }
 
   const setUpTwoStep = async () => {
@@ -153,8 +202,40 @@ export function VisaSetup({ business, deps }: { business: Business; deps: VisaPa
     cancelled.current = true
     const rec = unconfirmed.current ?? record
     unconfirmed.current = null
-    if (rec) await forgetBackend(rec)
+    // AC-104: a recovery keeps waiting after this screen closes (it is the whole point of the
+    // 72 h countdown). Every other pending set-up is discarded on leaving (AC-91, N-14).
+    if (rec && rec.approver !== 'recovery') await forgetBackend(rec)
     router.replace('/')
+  }
+
+  /** Recovery: one check, right now (the phone polls nothing for 72 h in the background). */
+  const checkRecovery = async () => {
+    const rec = record ?? unconfirmed.current
+    if (!rec) return
+    setCheckNotice(null)
+    setError('')
+    setBusy(true)
+    try {
+      await clientFor(rec).capabilities()
+      await deps.store.update(rec.id, { status: 'active', pendingUntil: undefined, approver: undefined })
+      setRecord({ ...rec, status: 'active', pendingUntil: undefined, approver: undefined })
+      unconfirmed.current = null
+      setPhase('done')
+    } catch (e) {
+      if (e instanceof BackendHttpError && e.status === 401) {
+        setCheckNotice({
+          tone: 'warn',
+          text: `Still waiting. This phone becomes the owner phone on ${whenLabel(rec.pendingUntil ?? rec.pairedAt)}.`
+        })
+      } else {
+        setCheckNotice({
+          tone: 'error',
+          text: 'Could not reach the backend. Try again when you have a connection.'
+        })
+      }
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -170,7 +251,30 @@ export function VisaSetup({ business, deps }: { business: Business; deps: VisaPa
           </>
         ) : null}
         {phase === 'pending' && record ? (
-          <PendingApproval record={record} business={business.name} approver={record.approver ?? 'owner'} pendingUntil={record.pendingUntil ?? record.pairedAt} onCancel={() => void cancelPending()} />
+          <>
+            {error ? <Notice tone="error">{error}</Notice> : null}
+            <PendingApproval
+              record={record}
+              business={business.name}
+              approver={record.approver ?? 'owner'}
+              pendingUntil={record.pendingUntil ?? record.pairedAt}
+              checking={busy}
+              checkNotice={checkNotice}
+              onCancel={() => void cancelPending()}
+              onCheck={record.approver === 'recovery' ? () => void checkRecovery() : undefined}
+              onExpired={() => void expire(unconfirmed.current)}
+            />
+          </>
+        ) : null}
+        {phase === 'expired' ? <PendingExpired onStartAgain={startAgain} onCancel={() => router.replace('/')} /> : null}
+        {phase === 'recovery_ready' && record ? (
+          <RecoveryReady
+            business={business.name}
+            checking={busy}
+            checkNotice={checkNotice}
+            onCheck={() => void checkRecovery()}
+            onCancel={() => router.replace('/')}
+          />
         ) : null}
         {phase === 'done' && record ? (
           <SetupDone name={record.name} business={business.name} role={record.role ?? 'viewer'} onOpen={() => router.replace({ pathname: '/backend/[id]', params: { id: record.id } })} />

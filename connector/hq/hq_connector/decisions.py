@@ -27,7 +27,8 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 ITEM_KINDS = ("approval", "clarify", "sudo", "needs_input", "merge", "deploy",
-              "question")  # 1a: a blocking question answered in the HQ Inbox
+              "question",  # 1a: a blocking question answered in the HQ Inbox
+              "offer")  # an agent-initiated offer (offers.py): accept | decline:<reason> | snooze:<n>
 RESULTS = ("ok", "superseded", "expired", "failed")
 TERMINAL_RESULTS = frozenset({"ok", "superseded", "expired"})
 CLIENT_REF_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -154,6 +155,16 @@ def validate(body: dict) -> dict:
         raise DecisionError("sudo_choice_not_allowed")
     # Merge/deploy asks (C3, AC-52): Approve, Request changes (text required) or Hold. Delivered as
     # a decision to the agent; never a merge or deploy call (R6).
+    # An offer answer is one tap, and its vocabulary is closed (spec O-4, O-13): accept, one of the
+    # four decline reasons, or snooze 1/2. "Approve"/"hold" are asks, never offers.
+    if kind == "offer":
+        if not item_ref.startswith("offer:") or chosen.split(":")[0] not in ("accept", "decline", "snooze"):
+            raise DecisionError("offer_choice_not_allowed")
+        if chosen.startswith("decline:") and chosen.split(":", 1)[1] not in (
+                "not_now", "wrong_approach", "already_done", "never"):
+            raise DecisionError("offer_choice_not_allowed")
+        if chosen.startswith("snooze:") and chosen.split(":", 1)[1] not in ("1", "2"):
+            raise DecisionError("offer_choice_not_allowed")
     if kind in ("merge", "deploy"):
         if chosen not in ("approve", "request_changes", "hold"):
             raise DecisionError("ask_choice_not_allowed")

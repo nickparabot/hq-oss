@@ -44,6 +44,8 @@ LEASE_S = 20
 PENDING_REGISTRATION_GRACE = 3  # passes an event waits for a not-yet-synced registration
 
 META_STATUS = "relay_status"  # ok | unauthorized | error:<code> | not_enrolled
+META_OFFERS_SCAN = "offers_scan_at"  # offers (§6.1): the last class (a) board watch, epoch seconds
+OFFERS_SCAN_S = 15 * 60  # at most every 15 minutes, per board, bounded by the quiet window
 META_STATUS_FOR = "relay_status_backend"
 META_LAST_OK = "relay_last_ok"
 
@@ -126,6 +128,7 @@ class PushSender:
             summary["status"] = "lease_held"
             return summary
         self._prune(now)
+        summary["offers"] = self._scan_offers(now)
         try:
             creds = self._credentials()
         except Exception as exc:  # unreadable / wrong mode: never send with it
@@ -162,6 +165,24 @@ class PushSender:
         self.store.set_meta(META_LAST_OK, str(now))
         summary["status"] = "ok"
         return summary
+
+    # ---- offers, class (a): the board watch (spec §6.1, AC-OF-23) ---------------------------------
+
+    def _scan_offers(self, now: int) -> int:
+        """Offer the cards that could run now and have gone quiet. Read-only board access, no new
+        egress; ``hq.offers.enabled: false`` stops it dead (AC-OF-22)."""
+        try:
+            from .offers import Offers, load_policy
+            if not load_policy().enabled:
+                return 0
+            last = self.store.get_meta(META_OFFERS_SCAN)
+            if last and last.isdigit() and now - int(last) < OFFERS_SCAN_S:
+                return 0
+            self.store.set_meta(META_OFFERS_SCAN, str(now))
+            return len(Offers(self.store).detect_quiet_cards(now=now))
+        except Exception as exc:  # a scan must never break push delivery
+            _log.warning("hq-connector: offer board watch failed: %s", type(exc).__name__)
+            return 0
 
     # ---- status ------------------------------------------------------------------------------------
 

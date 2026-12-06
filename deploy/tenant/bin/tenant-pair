@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""tenant-pair: pair a phone with a tenant. A HUMAN runs this, at a real terminal.
+
+    deploy/tenant/bin/tenant-pair <slug> --label "Kuda S26 Ultra"
+
+Refuses unless (Security C-1/C-3, addendum-1 SA-8, Anton's conditions on t_1fe7701c):
+  * stdin and stdout are a TTY (never from an agent, cron job, Kanban worker or a pane an agent reads);
+  * the last tenant-check (under 24 h old) passed the network, edge-matrix and doctor gates.
+The QR code and manual code it shows are one-time secrets: never paste them anywhere.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import shlex
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _tenantlib as L  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="tenant-pair")
+    ap.add_argument("slug")
+    ap.add_argument("--label", required=True)
+    a = ap.parse_args(argv)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise L.die("tenant-pair must run in an interactive terminal (Security C-1/C-3)")
+    t = L.load(a.slug)
+    g = t.get("gates") or {}
+    if not g.get("all"):
+        raise L.die(f"last tenant-check did not pass every gate: {g or 'never run'}. Run tenant-check first.")
+    age = dt.datetime.now(dt.timezone.utc) - dt.datetime.strptime(g["checked_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    if age > dt.timedelta(hours=24):
+        raise L.die("tenant-check is older than 24 h; run it again")
+    c = L.container(t)
+    remote = (f"docker exec -it -u hermes -e HOME=/opt/data {c} /opt/hermes/bin/hermes hq pair "
+              f"--label {shlex.quote(a.label)}")
+    return L.ssh(t, remote, tty=True, check=False).returncode
+
+
+if __name__ == "__main__":
+    L.main_guard(main)()

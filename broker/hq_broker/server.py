@@ -9,16 +9,39 @@ import uvicorn
 
 from . import __version__
 from .app import BrokerApp
+from .calls import ToolGateway
+from .catalog import load_catalog
+from .composio_http import HttpComposio
 from .config import Config
+from .connect import ConnectService
+from .oidc import HttpVisaOidc
 from .secretfile import Secret
 from .store import Store
+from .visa import JwksFile, VisaVerifier
 
 log = logging.getLogger("hq_broker")
 
 
+def make_connect(config: Config, store: Store,
+                 secrets: Mapping[str, Secret]) -> ConnectService | None:
+    """The E3 connect flow, when its public settings exist (G3 hostname, G5 Visa clients)."""
+    cs = config.connect
+    if not cs.enabled:
+        log.info("connect flow off (HQC_PUBLIC_ORIGIN / Visa client ids not set)")
+        return None
+    composio = HttpComposio(secrets["composio_api_key"], cs.composio_base_url)
+    verifier = VisaVerifier(issuer=cs.visa_issuer, audience=cs.public_origin,
+                            jwks=JwksFile(cs.jwks_path))
+    oidc = HttpVisaOidc(issuer=cs.visa_issuer, client_id=cs.web_client_id)
+    return ConnectService(store, composio, cs, verifier=verifier, oidc=oidc)
+
+
 def make_server(config: Config, store: Store, secrets: Mapping[str, Secret]) -> uvicorn.Server:
-    del secrets  # E2/E3 hand them to the Composio client and the webhook verifier
-    app = BrokerApp(store, config.limits)
+    # E2: the Composio key goes only into the HTTP client; E3/E7 take the webhook secret.
+    gateway = ToolGateway(store, load_catalog(), HttpComposio(secrets["composio_api_key"]))
+    # The webhook secret is E7's.
+    app = BrokerApp(store, config.limits, gateway=gateway,
+                    connect=make_connect(config, store, secrets))
     uv_config = uvicorn.Config(
         app.asgi,
         host=config.host,

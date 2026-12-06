@@ -1,0 +1,6 @@
+id,name,travel_fee_usd,served,drive_min_from_home
+ZA,Zone A (demo),3,yes,15
+ZB,Zone B (demo),5,yes,25
+ZC,Zone C (demo),8,yes,35
+ZD,Zone D (demo),12,yes,50
+ZX,"Zone X (demo, not served)",,no,

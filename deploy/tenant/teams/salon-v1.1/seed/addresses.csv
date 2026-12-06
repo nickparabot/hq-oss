@@ -1,0 +1,24 @@
+key,kind,address,access_note,clear_after
+BK002,booking,"62 Demo Lane, Zone A (fictional)",,2026-11-04
+BK004,booking,"29 Demo Lane, Zone B (fictional)",,2026-11-05
+BK006,booking,"32 Demo Lane, Zone A (fictional)","Blue gate, ring on arrival",2026-11-06
+BK008,booking,"78 Demo Lane, Zone A (fictional)",,2026-11-07
+BK009,booking,"73 Demo Lane, Zone A (fictional)","Blue gate, ring on arrival",2026-11-07
+BK010,booking,"77 Demo Lane, Zone B (fictional)",,2026-11-07
+BK012,booking,"3 Demo Lane, Zone B (fictional)",Park on the street,2026-11-10
+BK013,booking,"36 Demo Lane, Zone D (fictional)",,2026-11-10
+BK014,booking,"28 Demo Lane, Zone A (fictional)",,2026-11-11
+BK017,booking,"55 Demo Lane, Zone B (fictional)",Park on the street,2026-11-13
+BK018,booking,"6 Demo Lane, Zone C (fictional)","Flat 3, second floor",2026-11-13
+BK019,booking,"38 Demo Lane, Zone A (fictional)",Park on the street,2026-11-14
+BK020,booking,"89 Demo Lane, Zone C (fictional)",Park on the street,2026-11-14
+CU01,saved,"41 Demo Lane, Zone A (fictional)",,
+CU04,saved,"89 Demo Lane, Zone D (fictional)",,
+CU07,saved,"27 Demo Lane, Zone C (fictional)",,
+CU10,saved,"63 Demo Lane, Zone B (fictional)",,
+CU13,saved,"48 Demo Lane, Zone A (fictional)",,
+CU16,saved,"18 Demo Lane, Zone D (fictional)",,
+CU19,saved,"29 Demo Lane, Zone C (fictional)",,
+CU22,saved,"66 Demo Lane, Zone B (fictional)",,
+CU25,saved,"75 Demo Lane, Zone A (fictional)",,
+CU28,saved,"21 Demo Lane, Zone D (fictional)",,

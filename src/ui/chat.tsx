@@ -21,6 +21,7 @@ import { isLocal, withoutAttachmentLines, type ChatMedia } from '../media/model'
 import { stripMediaTags } from '../media/tags'
 import type { MediaItem } from '../media/wire'
 import { FadeIn } from './enter'
+import { ChartCard } from './chart'
 import { Icon, type IconName } from './icon'
 import { paletteFor, useThemedStyles, type Theme } from './theme'
 import { Markdown } from './markdown'
@@ -293,6 +294,12 @@ export const ChatRow = memo(function ChatRow({ row, h }: { row: DisplayRow; h: R
       return <AssistantBubble item={row.item} media={row.media} h={h} s={s} />
     case 'activity':
       return <ActivityGroup id={row.id} tools={row.tools} h={h} />
+    case 'artifact':
+      return (
+        <View style={s.artifactWrap}>
+          <ChartCard item={row.item} onCopy={h.onCopy} />
+        </View>
+      )
     case 'media':
       return <View style={s.assistantWrap}>{h.renderMedia?.(row.media, 'agent', row.id)}</View>
     default:
@@ -310,6 +317,12 @@ export const TranscriptRow = memo(function TranscriptRow({ item, h }: { item: Tr
       return <AssistantBubble item={item} media={[]} h={h} s={s} />
     case 'tool':
       return <ToolRow item={item} h={h} s={s} />
+    case 'artifact':
+      return (
+        <View style={s.artifactWrap}>
+          <ChartCard item={item} onCopy={h.onCopy} />
+        </View>
+      )
     default:
       return <Notice item={item} s={s} />
   }
@@ -475,6 +488,8 @@ const styles = (t: Theme) => {
       sending: { opacity: 0.7 },
       userPressed: { opacity: 0.85 },
       assistantWrap: { alignItems: 'flex-start', marginVertical: t.space.xs, paddingRight: t.space.xl, gap: t.space.xxs },
+      // A chart card is the answer: full column width, the same right inset as a reply bubble.
+      artifactWrap: { marginVertical: t.space.xs, paddingRight: t.space.xl },
       assistant: { alignSelf: 'stretch', borderRadius: 22, paddingHorizontal: t.space.md, paddingVertical: t.space.sm, backgroundColor: c.surface },
       footer: { flexDirection: 'row', alignItems: 'center', gap: t.space.sm },
       reasoningHead: { minHeight: t.size.tap, flexDirection: 'row', alignItems: 'center', gap: t.space.xxs },

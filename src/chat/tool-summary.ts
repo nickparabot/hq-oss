@@ -22,7 +22,9 @@ const LABELS: Record<string, string> = {
   vision_analyze: 'Looked at an image',
   image_generate: 'Generated an image',
   send_message: 'Sent a message',
-  cronjob: 'Scheduled a job'
+  cronjob: 'Scheduled a job',
+  // The chart block's tool, for a client that does not know the block: its row still reads.
+  hq_chart: 'Chart'
 }
 
 const ARG_KEYS = ['command', 'path', 'query', 'url', 'pattern', 'goal', 'name', 'code', 'text', 'prompt']

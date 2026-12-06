@@ -1,0 +1,22 @@
+# Personal dev backend edge (dev-backend/local). Plain HTTP on :8080 inside the compose network; the
+# Cloudflare tunnel terminates TLS and is the only thing that dials it. Nothing is published on the
+# host. Same allowlist as hq.ourhost.example: dev-backend/00-hq-allowlist.caddy, copied in unmodified
+# (default-deny; everything the app does not use is a bare 404).
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+import 00-hq-allowlist.caddy
+
+http://{$HQ_HOST}:8080 {
+	import hq_log hq-local-access.log
+	import hq_headers
+	import hq_allowlist hermes:9119 {$HQ_HOST}
+}
+
+# Any other Host header: bare 404, nothing proxied.
+http://:8080 {
+	respond 404
+}

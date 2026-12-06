@@ -308,6 +308,111 @@ export function ShowAllRow({ total, all, onPress }: { total: number; all: boolea
   )
 }
 
+/**
+ * Offer cards (spec 2026-11-12-hq-offer-card-spec §2.2, §7.2; AC-OF-5): one collapsed row inside the
+ * Offers group — the profile face, the ask (one line), the why, the evidence line, **Accept** and a
+ * chevron. No countdown, no timer, no expiry, no "Approve" (O-13). Accept opens the offer's own
+ * screen; the chevron does the same. Neither is a gate: nothing here merges, deploys or approves.
+ */
+export function OfferRow({
+  profile,
+  ask,
+  why,
+  evidence,
+  snoozed,
+  onAccept,
+  onOpen,
+  testID
+}: {
+  profile: string
+  ask: string
+  why: string
+  evidence: string
+  snoozed?: boolean
+  onAccept: () => void
+  onOpen: () => void
+  testID?: string
+}) {
+  const s = useThemedStyles(offerStyles)
+  const label = `${profile || 'An agent'}. ${ask}. ${why}${evidence ? `. ${evidence}` : ''}${snoozed ? '. Snoozed' : ''}`
+  return (
+    <View style={s.row} testID={testID}>
+      <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel={label} accessibilityHint="Opens the offer" style={({ pressed }) => [s.main, pressed && s.pressed]}>
+        <View style={s.faceCol}>
+          <AgentAvatar profile={profile} size={32} decorative />
+        </View>
+        <View style={s.text}>
+          <Text style={s.ask} numberOfLines={2}>
+            {ask}
+          </Text>
+          {why ? (
+            <Text style={s.why} numberOfLines={1}>
+              {why}
+            </Text>
+          ) : null}
+          <View style={s.evidenceLine}>
+            {evidence ? (
+              <Text style={s.evidence} numberOfLines={1}>
+                {evidence}
+              </Text>
+            ) : null}
+            {snoozed ? <Text style={s.snoozeChip}>Snoozed</Text> : null}
+          </View>
+        </View>
+      </Pressable>
+      <View style={s.actions}>
+        {snoozed ? null : (
+          <Pressable onPress={onAccept} accessibilityRole="button" accessibilityLabel={`Accept: ${ask}`} testID={testID ? `${testID}-accept` : undefined} style={({ pressed }) => [s.accept, pressed && s.pressed]}>
+            <Text style={s.acceptText}>Accept</Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  )
+}
+
+/**
+ * The collapsed Offers group (spec §2.2, AC-OF-3): "Offers · N" with the newest ask as its subtitle.
+ * Only drawn above three open offers; at 1–3 the rows are expanded instead.
+ */
+export function OffersGroupRow({ count, subtitle, onPress }: { count: number; subtitle: string; onPress: () => void }) {
+  const s = useThemedStyles(offerStyles)
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`Offers, ${count}`} accessibilityState={{ expanded: false }} aria-expanded={false} testID="offers-group-collapsed" style={({ pressed }) => [s.group, pressed && s.pressed]}>
+      <View style={s.text}>
+        <Text style={s.groupTitle}>
+          Offers · {count}
+        </Text>
+        {subtitle ? (
+          <Text style={s.why} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      <Icon name="chevronDown" color="ink2" />
+    </Pressable>
+  )
+}
+
+const offerStyles = (t: Theme) =>
+  StyleSheet.create({
+    row: { flexDirection: 'row', alignItems: 'center', gap: t.space.xs, paddingVertical: t.space.xs, paddingHorizontal: t.space.sm, marginHorizontal: -t.space.sm, minHeight: t.size.row, borderRadius: t.radius.inner },
+    pressed: { opacity: 0.7 },
+    main: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: t.space.sm },
+    faceCol: { alignItems: 'center', width: 32 },
+    text: { flex: 1, minWidth: 0, gap: 1 },
+    ask: { ...t.type.bodyMedium, color: t.colors.ink },
+    why: { ...t.type.callout, color: t.colors.ink2 },
+    evidenceLine: { flexDirection: 'row', alignItems: 'center', gap: t.space.xs },
+    evidence: { ...t.type.caption, color: t.colors.ink3, flexShrink: 1 },
+    snoozeChip: { ...t.type.caption, color: t.colors.ink3, paddingHorizontal: t.space.xs, borderRadius: t.radius.pill, backgroundColor: t.colors.secondary },
+    actions: { flexDirection: 'row', alignItems: 'center', gap: t.space.xxs },
+    accept: { minHeight: t.size.tap, justifyContent: 'center', paddingHorizontal: t.space.sm, borderRadius: t.radius.pill, backgroundColor: t.colors.primary },
+    acceptText: { ...t.type.calloutMedium, color: t.colors.canvas },
+    group: { minHeight: t.size.row, flexDirection: 'row', alignItems: 'center', gap: t.space.sm, paddingHorizontal: t.space.md, borderRadius: t.radius.card, backgroundColor: t.colors.surface },
+    groupTitle: { ...t.type.bodyMedium, color: t.colors.ink }
+  })
+
 /** A sub-group of Needs you. Sentence case, never uppercase (README A13). */
 export function GroupLabel({ title, count }: { title: string; count: number }) {
   const s = useThemedStyles(sectionStyles)

@@ -147,6 +147,7 @@ const WHAT: Record<EventKind, string> = {
   clarify: 'Question for you',
   needs_input: 'A card needs your answer',
   question: 'A card is parked on a question for you',
+  offer: 'An agent offered to start work',
   device_paired: 'New device paired',
   device_revoked: 'A device was removed',
   test: 'Test notification',

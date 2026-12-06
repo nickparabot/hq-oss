@@ -2,7 +2,7 @@
 
 The native mobile app for Hermes (Android first, iOS-ready), plus `hq-connector`, the Hermes plugin that serves it.
 
-Built by Muchiround agents for Kudapara (Pty) Ltd. MIT licensed (see `LICENSE`). Read `docs/BRIEF.md` first.
+Built by Muchiround agents for Kudapara (Pty) Ltd. MIT licensed (see `LICENSE`). **New here? Start with `docs/CONTRIBUTING.md`** (setup, your own backend, building onto a phone, the PR gate), then read `docs/BRIEF.md`.
 
 HQ is an independent app made by Kudapara (Pty) Ltd. It works with Hermes Agent, an open-source project by Nous Research. HQ is not made, endorsed or supported by Nous Research. Hermes Agent and other names are trademarks of their respective owners.
 
@@ -30,6 +30,15 @@ HQ is an independent app made by Kudapara (Pty) Ltd. It works with Hermes Agent,
 
 <p align="center"><sub>Light mode · Home · Project · All projects · New chat</sub></p>
 
+```
+bin/setup                          # toolchain check, npm ci, CI's pinned Hermes
+bin/dev-backend up                 # your own Hermes + hq-connector, over https (Docker)
+bin/dev-backend pair "My phone"    # = `hermes hq pair` inside it (real terminal only)
+bin/ci                             # before every push that asks for review
+```
+
+The Hermes plugin is `connector/hq/` (docs: `connector/README.md`). It's what adds `hermes hq pair`.
+
 ## App (Expo SDK 58, Expo Router)
 
 ```
@@ -46,7 +55,7 @@ bin/ci               local CI, ends with gh signoff (docs/CI.md)
 
 ```
 npm ci
-npx expo start        # Metro; there is no installable build until A1
+APP_VARIANT=development npx expo run:ios --device     # or run:android; dev client + Metro
 bin/ci                # before every push that asks for review
 ```
 

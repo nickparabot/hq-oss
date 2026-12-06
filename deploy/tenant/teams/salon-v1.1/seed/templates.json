@@ -1,0 +1,119 @@
+{
+  "_note": "Customer-message templates for Ayanda's Mobile Salon (DEMO wording; Ayanda approves her own wording via B6 cards once she has seen them). status=approved means Front Desk may send it to ONE client about that client's own message or booking, with only the {placeholders} filled from data. T16-T17 go only to Ayanda's trusted contact, and only if she switched the safety share on (salon.json safety). Prices only through placeholders. Max 1 emoji. Never include another client's details. {address_if_shared} is filled only when salon.json safety.share_addresses_for covers that booking.",
+  "templates": [
+    {
+      "id": "T00",
+      "name": "ask_area",
+      "status": "approved",
+      "text": "Hi {first_name}, thanks for your message. Ayanda comes to you. Which area are you in? She covers {zones_served}."
+    },
+    {
+      "id": "T01",
+      "name": "price_and_slots",
+      "status": "approved",
+      "text": "Hi {first_name}, {service_name} is US${price}{price_note_suffix}, plus a US${travel_fee} travel fee for {zone_name}. It takes about {duration}. Ayanda can come {slot_1} or {slot_2}. Which suits you?"
+    },
+    {
+      "id": "T02",
+      "name": "booking_confirmed",
+      "status": "approved",
+      "text": "You're booked, {first_name}: {service_name} on {day_date} at {time}. Ayanda will arrive between {arrive_from} and {time} to set up. Please have a chair near a plug point{client_setup_suffix}. Total US${total} including travel{deposit_suffix}. Reply here to change anything."
+    },
+    {
+      "id": "T03",
+      "name": "deposit_request",
+      "status": "approved",
+      "text": "To hold {day_date} at {time}, Ayanda takes a US${deposit} deposit, which comes off your total. Please send it by {deposit_method} to {merchant_ref} with reference {booking_id}. The slot is held for 2 hours. The deposit is kept if you cancel with less than 24 h notice or aren't home when Ayanda arrives."
+    },
+    {
+      "id": "T04",
+      "name": "reminder_day_before",
+      "status": "approved",
+      "text": "Hi {first_name}, Ayanda is coming tomorrow for your {service_name} at {time} (arriving from {arrive_from}). Reply 1 to confirm, or 2 if you need to move it."
+    },
+    {
+      "id": "T05",
+      "name": "rescheduled",
+      "status": "approved",
+      "text": "Done, {first_name}. Your {service_name} has moved to {day_date} at {time}. Ayanda will arrive from {arrive_from}."
+    },
+    {
+      "id": "T06",
+      "name": "no_show_followup",
+      "status": "approved",
+      "text": "Hi {first_name}, Ayanda came at {time} today but couldn't reach you. Would you like to rebook? She can come {slot_1} or {slot_2}."
+    },
+    {
+      "id": "T07",
+      "name": "not_on_menu",
+      "status": "approved",
+      "text": "Thanks for asking, {first_name}. Ayanda doesn't offer {requested} at the moment. I've passed your request to her. Can I help with anything else?"
+    },
+    {
+      "id": "T08",
+      "name": "holding_reply_owner",
+      "status": "approved",
+      "text": "Thanks, {first_name}. I've passed this to Ayanda, who will get back to you {when}."
+    },
+    {
+      "id": "T09",
+      "name": "fully_booked",
+      "status": "approved",
+      "text": "Sorry {first_name}, {day} is full for {service_name}. The nearest times are {slot_1} and {slot_2}. Shall I hold one?"
+    },
+    {
+      "id": "T10",
+      "name": "patch_test",
+      "status": "inactive",
+      "text": "(Inactive until Ayanda confirms chemical services and her patch-test method, intake 6.)"
+    },
+    {
+      "id": "T11",
+      "name": "on_the_way",
+      "status": "approved",
+      "text": "Hi {first_name}, Ayanda is on her way and should arrive at about {eta}."
+    },
+    {
+      "id": "T12",
+      "name": "running_late",
+      "status": "approved",
+      "text": "Hi {first_name}, sorry, Ayanda is running about {minutes} minutes late and will now arrive at about {eta}. Reply 2 if that no longer works and we'll find another time."
+    },
+    {
+      "id": "T13",
+      "name": "change_by_ayanda",
+      "status": "approved",
+      "text": "Hi {first_name}, sorry, because of {reason} Ayanda needs to move your {service_name} on {day_date}. She can come {slot_1} or {slot_2}. Which suits you?"
+    },
+    {
+      "id": "T14",
+      "name": "out_of_area",
+      "status": "approved",
+      "text": "Thanks, {first_name}. Ayanda doesn't cover {area} at the moment. She covers {zones_served}. I've passed your request to her."
+    },
+    {
+      "id": "T15",
+      "name": "access_details",
+      "status": "approved",
+      "text": "Thanks, {first_name}. Please don't send gate or alarm codes. Ayanda will message when she's on her way and call when she arrives.{saved_address_suffix}"
+    },
+    {
+      "id": "T16",
+      "name": "safety_day_plan",
+      "status": "approved",
+      "text": "Ayanda's plan for {date}: {plan_lines}. She checks in after each visit. If you hear nothing from us by {latest_check_in}, please call her."
+    },
+    {
+      "id": "T17",
+      "name": "safety_alert",
+      "status": "approved",
+      "text": "Ayanda hasn't checked in after her {time} visit in {zone_name} ({address_if_shared}). Please call her now."
+    },
+    {
+      "id": "T18",
+      "name": "promo_broadcast",
+      "status": "draft",
+      "text": "(Marketing drafts each promo. Every broadcast needs its own approval from Ayanda with the final text and recipient count.)"
+    }
+  ]
+}

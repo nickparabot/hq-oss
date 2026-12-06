@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""tenant-backup: encrypted backup of a tenant volume, plus a local restore drill.
+
+    deploy/tenant/bin/tenant-backup create  <slug> --recipient-file <armored OpenPGP public key>
+                                            [--out-dir ~/hq-backups]
+    deploy/tenant/bin/tenant-backup drill   <slug> <backup.tar.gpg> --image <local hq-tenant image>
+
+create: streams `tar` of /opt/data out of the running container over SSH and encrypts it with gpg
+to the recipient's PUBLIC key before anything touches a disk. The plaintext never lands on the
+tenant host or here; whoever runs this cannot read old backups without the private key (held
+offline, never on the tenant host: addendum 2 section 3.6 / SR-28k). Prints the backup id
+(sha256 of the ciphertext) and records it in the registry; tenant-rm wants a fresh one.
+
+drill: restore into a throwaway LOCAL container on an --internal network (no egress), run
+`hermes hq doctor`, compare install_id and the devices count, then destroy the container and
+its volume. Needs the private key in the operator's gpg keyring. Never run on the tenant host.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _tenantlib as L  # noqa: E402
+
+INSTALL_ID = ("/opt/hermes/.venv/bin/python -c \"import sqlite3;print(sqlite3.connect('/opt/data/hq/hq.db')"
+              ".execute(\\\"select value from meta where key='install_id'\\\").fetchone()[0])\"")
+
+
+def create(a) -> int:
+    t = L.load(a.slug)
+    rec = Path(a.recipient_file)
+    if not rec.exists():
+        raise L.die(f"{rec} not found")
+    out_dir = Path(os.path.expanduser(a.out_dir)) / a.slug
+    out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dst = out_dir / f"{a.slug}-{ts}.tar.gpg"
+    c = L.container(t)
+    ssh = subprocess.Popen(["ssh", "-o", "BatchMode=yes", L.ssh_target(t),
+                            f"docker exec -u root {c} tar -C /opt/data --exclude=./logs -cf - ."],
+                           stdout=subprocess.PIPE)
+    with open(dst, "wb") as f:
+        os.chmod(dst, 0o600)
+        gpg = subprocess.run(["gpg", "--batch", "--yes", "--trust-model", "always", "--recipient-file", str(rec),
+                              "--compress-algo", "zlib", "--encrypt"], stdin=ssh.stdout, stdout=f)
+    ssh.stdout.close()
+    if ssh.wait() != 0 or gpg.returncode != 0:
+        dst.unlink(missing_ok=True)
+        raise L.die(f"backup failed (ssh={ssh.returncode} gpg={gpg.returncode}); partial file removed")
+    digest = hashlib.sha256(dst.read_bytes()).hexdigest()
+    entry = {"id": digest[:16], "file": str(dst), "at": ts, "bytes": dst.stat().st_size}
+    t.setdefault("backups", []).append(entry)
+    L.save(t)
+    print(json.dumps(entry, indent=2))
+    return 0
+
+
+def drill(a) -> int:
+    t = L.load(a.slug)
+    src = Path(a.backup)
+    tag = f"hqdrill-{secrets.token_hex(4)}"
+    net, vol, name = tag, f"{tag}-data", f"{tag}-hermes"
+    run = lambda *x, **k: subprocess.run(list(x), check=True, capture_output=True, text=True, **k)  # noqa: E731
+    try:
+        run("docker", "network", "create", "--internal", net)
+        run("docker", "volume", "create", vol)
+        dec = subprocess.Popen(["gpg", "--batch", "--decrypt", str(src)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "-v", f"{vol}:/opt/data",
+                        "--entrypoint", "tar", a.image, "-C", "/opt/data", "-xf", "-"], stdin=dec.stdout, check=True)
+        dec.stdout.close()
+        if dec.wait() != 0:
+            raise L.die("gpg could not decrypt (is the private key in this keyring?)")
+        run("docker", "run", "-d", "--name", name, "--network", net, "-v", f"{vol}:/opt/data",
+            "--cap-drop", "ALL", "--cap-add", "CHOWN,SETUID,SETGID,DAC_OVERRIDE,FOWNER",
+            "--security-opt", "no-new-privileges:true", "--memory", "1g",
+            "-e", f"HERMES_UID={t['uid']}", "-e", f"HERMES_GID={t['uid']}", "-e", "HERMES_DASHBOARD=1",
+            "-e", "HERMES_DASHBOARD_HOST=0.0.0.0", "-e", "S6_BEHAVIOUR_IF_STAGE2_FAILS=2",
+            "-e", f"HQ_TENANT_HOST={t['host']}", "-e", "HQ_TENANT_MODEL_MODE=stub", a.image, "gateway", "run")
+        for _ in range(60):
+            r = subprocess.run(["docker", "exec", name, "/opt/hermes/.venv/bin/python", "-c",
+                                "import urllib.request as u;u.urlopen('http://127.0.0.1:9119/api/status',timeout=3)"],
+                               capture_output=True)
+            if r.returncode == 0:
+                break
+            subprocess.run(["sleep", "5"])
+        doctor = subprocess.run(["docker", "exec", "-u", "hermes", "-e", "HOME=/opt/data", name,
+                                 "/opt/hermes/bin/hermes", "hq", "doctor"], capture_output=True, text=True).stdout
+        restored_id = subprocess.run(["docker", "exec", "-u", "hermes", name, "sh", "-c", INSTALL_ID],
+                                     capture_output=True, text=True).stdout.strip()
+        marker = subprocess.run(["docker", "exec", name, "sh", "-c", "cat /opt/data/hq-backup-marker 2>/dev/null"],
+                                capture_output=True, text=True).stdout.strip()
+        live_id = L.dexec(t, INSTALL_ID).stdout.decode().strip()
+        ok = "ERROR" not in doctor and "REFUSING" not in doctor and restored_id == live_id and bool(restored_id)
+        print(json.dumps({"doctor_clean": "ERROR" not in doctor and "REFUSING" not in doctor,
+                          "install_id_matches_live": restored_id == live_id and bool(restored_id),
+                          "marker": marker or None, "network": "internal (no egress)"}, indent=2))
+        return 0 if ok else 3
+    finally:
+        for cmd in (["docker", "rm", "-f", name], ["docker", "volume", "rm", "-f", vol], ["docker", "network", "rm", net]):
+            subprocess.run(cmd, capture_output=True)
+        print(f"drill resources removed: {name}, {vol}, {net}")
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="tenant-backup")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("create"); c.add_argument("slug"); c.add_argument("--recipient-file", required=True)
+    c.add_argument("--out-dir", default="~/hq-backups")
+    d = sub.add_parser("drill"); d.add_argument("slug"); d.add_argument("backup"); d.add_argument("--image", required=True)
+    a = ap.parse_args(argv)
+    return create(a) if a.cmd == "create" else drill(a)
+
+
+if __name__ == "__main__":
+    L.main_guard(main)()

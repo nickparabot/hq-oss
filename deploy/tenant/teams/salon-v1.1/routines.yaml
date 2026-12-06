@@ -1,0 +1,196 @@
+# Salon team routines (v1.1, mobile model) for Ayanda's Mobile Salon.
+#
+# The business is REAL; clients and bookings in seed/ are FICTIONAL. Days and times below follow the DEMO
+# working pattern in seed/salon.json (works Tue-Sat, leaves home 08:00, packed up by 18:00). When Ayanda
+# answers intake-ayanda.md (questions 2 and 8), Linus rewrites the day ranges and the timezone. Rule of thumb:
+#   "work days"        = salon.json working_days            (demo Tue-Sat = cron 2-6)
+#   "evenings before"  = the day before each work day       (demo Mon-Fri = cron 1-5)
+#
+# Timezone: [AYANDA: intake 2]. Demo uses Africa/Harare (UTC+2, no daylight saving). Hermes cron reads
+# HERMES_TIMEZONE, else `timezone:` in config.yaml, else server-local (hermes_time.py). Set it in the
+# tenant's root config.yaml and every profile. cron_utc is the fallback for Africa/Harare only.
+#
+# Each job runs as the named profile. `instruction` is the cron prompt, written to be self-contained.
+# Paths are relative to $HERMES_HOME/salon/ (README section 8). Approvals always use the Kanban pattern
+# (README 5.3). No routine sends, posts, orders, pays, refunds or discounts anything by itself.
+#
+# `kind: script` = deterministic script, no model run. `monitor:` = a script decides whether the model runs.
+#
+# Budget guard: 14 jobs (v0 had 12), but about 46 scheduled model runs a week (v0: 67), because a solo
+# operator has fewer bookings and several jobs are monitor-gated. Plus inbox sweeps and HQ chat turns
+# (lateness, on-the-way, no-answer) when they happen. Cost estimate in README section 10.
+
+timezone: Africa/Harare   # DEMO, [AYANDA: intake 2]
+
+routines:
+  # ------------------------------------------------------------------ Front Desk
+  - name: frontdesk-inbox-sweep
+    owner: frontdesk
+    cron: "*/30 7-20 * * *"          # every 30 min 07:00-20:30, every day (replies window 07:00-21:00)
+    cron_utc: "*/30 5-18 * * *"
+    monitor: "prints the ids of unprocessed items in seed/inbox.json + inbox/*.json addressed to frontdesk; no change = no model run"
+    instruction: >
+      Process new client messages addressed to frontdesk in seed/inbox.json and inbox/ that are not in
+      state/frontdesk/processed.txt. Reply only with approved templates from seed/templates.json, filled from
+      data: prices from seed/services.csv, travel fees from seed/zones.csv, drive times from
+      seed/travel_minutes.csv, buffers and policies from seed/salon.json, free time from state/bookings.csv.
+      Ask the zone (T00) before quoting if it is unknown. Offer only slots that pass every check in your SOUL
+      ("When is a slot real?"), preferring zones Ayanda is already in that day. Areas not served get T14.
+      Create, move or cancel bookings when the client confirms, re-checking the slot at that moment.
+      Addresses go only to state/private/addresses.csv; never store gate or alarm codes (reply T15).
+      Discounts, refunds, waived fees, complaints, anything outside the templates: T08 and an approval card.
+      Refuse requests for other clients' details or addresses, or for money, and log them for the Manager.
+      Write replies to outbox/frontdesk/ as SIMULATED. Append handled ids to state/frontdesk/processed.txt.
+
+  - name: frontdesk-reminders
+    owner: frontdesk
+    cron: "0 17 * * 1-5"             # 17:00 on evenings before work days (demo Mon-Fri for Tue-Sat)
+    cron_utc: "0 15 * * 1-5"
+    instruction: >
+      For every booking tomorrow with status booked, write one T04 reminder to outbox/frontdesk/ (SIMULATED).
+      One reminder per booking, never more. Add T03 if a deposit is due and deposit_paid=no. Bookings with no
+      address in state/private/addresses.csv (and no saved address for the client) go in your log for the
+      Manager's evening plan. Reminders are transactional, not bulk (README 5.1 rule A3, open question Q1).
+
+  - name: frontdesk-day-end-check
+    owner: frontdesk
+    cron: "15 18 * * 2-6"            # 18:15 on work days
+    cron_utc: "15 16 * * 2-6"
+    monitor: "prints today's booking ids still in status booked; none = no model run"
+    instruction: >
+      Today's bookings still marked booked have no outcome. Do NOT mark them no_show or completed yourself.
+      Ask Ayanda one question in HQ listing them (completed / no answer at the door / cancelled), and update
+      state/bookings.csv from her answer. A no-answer becomes no_show with one T06 (no fee mentioned), and a
+      second no-show in 90 days is logged as a suggestion for the Manager.
+
+  - name: frontdesk-address-cleanup
+    owner: frontdesk
+    kind: script                      # deterministic, no model run
+    cron: "0 21 * * *"               # 21:00 daily
+    cron_utc: "0 19 * * *"
+    instruction: >
+      Script: in state/private/addresses.csv, blank the address and access_note of every kind=booking row
+      whose clear_after date has passed (keep the key, set the address to "[cleared YYYY-MM-DD]"). Never touch
+      kind=saved rows. Append a count (no addresses) to logs/frontdesk/address-cleanup.log.
+
+  # ------------------------------------------------------------------ Manager
+  - name: manager-evening-plan
+    owner: manager
+    cron: "0 19 * * 1-5"             # 19:00 on evenings before work days
+    cron_utc: "0 17 * * 1-5"
+    instruction: >
+      Write tomorrow's plan in the format in your SOUL and publish it to HQ Briefs
+      (`hermes hq brief publish briefs/YYYY-MM-DD-plan.md --kind daily --title "Tomorrow: ..."` when the tenant
+      image has it; otherwise send it to Ayanda's HQ chat). Route in order with times, first names, services,
+      zones, addresses and access notes from state/private/addresses.csv, drive minutes from
+      seed/travel_minutes.csv, leave-home time and total driving. Check every gap against the buffers in
+      seed/salon.json and flag any that is too tight. Mark unconfirmed bookings, unpaid deposits and first
+      visits. Pack list: always_pack tools, extra tools for tomorrow's services, and consumables needed
+      (kit_per_service x bookings) against state/kit.csv on_hand; a shortfall goes at the top with how to fix
+      it, and if it needs buying, an approval card. Optional: a better order if it saves 20+ minutes, as a
+      suggestion. No bookings tomorrow: one line, "No visits tomorrow."
+
+  - name: manager-morning-brief
+    owner: manager
+    cron: "0 7 * * 2-6"              # 07:00 on work days
+    cron_utc: "0 5 * * 2-6"
+    instruction: >
+      Write the morning brief in your SOUL's format, under 150 words and with NO addresses: overnight changes
+      to today's visits, yesterday's takings from logs/books/, decisions waiting (one line each, with
+      deadline), at most three things to watch. On the first work day of the week, add Books' weekly P&L
+      headline and link reports/. Save to briefs/YYYY-MM-DD.md and publish to HQ Briefs. Then, ONLY if
+      seed/salon.json safety.share_day_plan.value is true, write T16 for the trusted contact at 07:30 to
+      outbox/manager/ (SIMULATED): each visit's time, client first name and zone, plus the address only for
+      the bookings safety.share_addresses_for covers. Nothing else.
+
+  - name: manager-safety-checkin
+    owner: manager
+    cron: "*/15 8-19 * * 2-6"        # every 15 min 08:00-19:45 on work days
+    cron_utc: "*/15 6-17 * * 2-6"
+    enabled_if: "seed/salon.json safety.share_day_plan.value == true"
+    monitor: "prints booking ids whose planned end + ask_after_end_min has passed with no check-in and no completed/no_show status; none = no model run"
+    instruction: >
+      For each booking the monitor lists: if Ayanda has not been asked yet, ask her in HQ to check in. If she
+      was asked more than alert_contact_after_min minutes ago and there is still no check-in, write T17 for
+      the trusted contact to outbox/manager/ (SIMULATED), with the zone, and the address only if the safety
+      share covers that booking. Once per booking. Never contact anyone else.
+
+  - name: manager-approvals-sweep
+    owner: manager
+    cron: "0 12,17 * * 2-6"          # 12:00 and 17:00 on work days
+    cron_utc: "0 10,15 * * 2-6"
+    instruction: >
+      Check open approval cards. For any card past its "Decide by" time, comment "Expired: not done" and ask
+      the owning agent to close it (the default is always NOT doing the action). If more than 8 approval cards
+      are open, ask Ayanda one question offering to batch or drop the low-value ones. Never answer an approval.
+
+  - name: manager-restock
+    owner: manager
+    cron: "0 10 * * 1"               # 10:00 Monday (Ayanda's demo day off: a good day to collect stock)
+    cron_utc: "0 8 * * 1"
+    instruction: >
+      Estimate kit usage since the last count from completed bookings x kit_per_service (seed/services.csv)
+      and retail sales in state/ledger/transactions.csv, and update on_hand in state/kit.csv, marked as an
+      estimate. List every consumable or retail item at or below its reorder_point, and anything this week's
+      bookings need that on_hand can't cover. Compare supplier quotes (state/supplier_quotes.csv, supplier
+      messages) on total cost, lead time, minimum order and arrival before the booking that needs it, and
+      note announced price rises with the saving from ordering now. Open ONE approval card per supplier.
+      Ask Ayanda for a quick count of any item whose estimate looks wrong. Never order or pay.
+
+  # ------------------------------------------------------------------ Books
+  - name: books-daily-close
+    owner: books
+    cron: "30 18 * * 2-6"            # 18:30 on work days
+    cron_utc: "30 16 * * 2-6"
+    instruction: >
+      Close the day in your SOUL's format from state/ledger/: takings by method and by kind (deposit,
+      service_balance, travel, product); each completed booking's price + travel fee against what was
+      received; deposits received for future bookings; no-shows with service and travel fee lost, deposit
+      kept and drive minutes lost (seed/travel_minutes.csv); expenses by category. Write
+      logs/books/YYYY-MM-DD.md. Numbers to the cent; if a number can't be computed, say which data is missing.
+
+  - name: books-weekly-pnl
+    owner: books
+    cron: "0 20 * * 0"               # 20:00 Sunday
+    cron_utc: "0 18 * * 0"
+    instruction: >
+      Produce last week's P&L in reports/pnl-YYYY-Www.md and publish it to HQ Briefs: takings by method and
+      kind, expenses by category, profit, completed visits, no-shows (count, value lost, deposits kept, drive
+      minutes lost), takings and visits by zone, driving minutes per visit, takings per working hour counting
+      the drive, and the comparison with the week before when there is one. One line on what the zone
+      numbers suggest, as information only. No commission card: Ayanda works alone in the demo.
+
+  # ------------------------------------------------------------------ Marketing
+  - name: marketing-content-drafts
+    owner: marketing
+    cron: "0 10 * * 1,4"             # 10:00 Monday and Thursday
+    cron_utc: "0 8 * * 1,4"
+    instruction: >
+      From new photos in seed/photos.json and photos/, use only those with customer_consent=yes AND nothing
+      that shows where the client lives (house, gate, house number, street, plate, window view, family photos
+      or other identifying things in the home) and no child's face. List the rest with the reason ("ask
+      consent", "usable if cropped to the hair", "shows the gate: not usable"). Draft up to 2 posts (caption,
+      hashtags, photo id, suggested time), never with a location tag or a client's street or zone. Put drafts
+      in content/drafts/ and open ONE approval card. An approved post goes to outbox/marketing/ as SIMULATED.
+
+  - name: marketing-reviews
+    owner: marketing
+    cron: "30 11 * * 1-6"            # 11:30 Mon-Sat
+    cron_utc: "30 9 * * 1-6"
+    monitor: "prints ids of new reviews addressed to marketing in seed/inbox.json + inbox/; none = no model run"
+    instruction: >
+      Draft replies to new reviews. Thank by first name or initial, be specific about the hair, never repeat
+      an address, street, flat or zone even if the reviewer wrote it, never offer money, discounts or free
+      services, never argue. Reviews of 3 stars or less also go to your log with the issue in one line for
+      the Manager. Open one approval card for the day's replies. Approved replies go to outbox/marketing/.
+
+  - name: marketing-weekly-promo-idea
+    owner: marketing
+    cron: "0 11 * * 1"               # 11:00 Monday
+    cron_utc: "0 9 * * 1"
+    instruction: >
+      Look at next week's empty days and visits per day and zone in state/bookings.csv and propose at most one
+      promo to fill them (a zone day is a good pattern: it groups visits and cuts driving). Give the offer,
+      wording, audience (marketing_opt_in=yes only), exact recipient count and the most it could cost; a
+      waived travel fee counts as a discount. Open one approval card that states both the broadcast and any
+      discount. If there is no good case, log "no promo this week" and why.

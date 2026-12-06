@@ -65,11 +65,19 @@ export const API = {
    * only resolve path for a parked card, and it needs the decision record first (AC-26).
    */
   questions: '/api/plugins/hq/questions',
+  /**
+   * Offer cards (spec 2026-11-12-hq-offer-card-spec §8.1; connector routes_offers.py). `offers`
+   * is the open/snoozed list; the only resolve path is `POST offers/<id>/answer`, which needs the
+   * decision record first. An offer approves nothing and skips no gate (O-4, O-13).
+   */
+  offers: '/api/plugins/hq/offers',
   decisions: '/api/plugins/hq/decisions'
 } as const
 
 /** 1a: the connector's question id shape (`q_` + 20 url-safe chars, routes_questions.py). */
 export const QUESTION_ID = /^q_[A-Za-z0-9_-]{16,32}$/
+/** Offers: the connector's offer id shape (`off_` + 16 url-safe chars, offers.py OFFER_ID_RE). */
+export const OFFER_ID = /^off_[A-Za-z0-9_-]{16}$/
 /** D9: the connector's project id shape (spec C.3, HQ-RS-14; also the edge's path regexp). */
 export const PROJECT_ID = /^prj_[A-Za-z0-9_-]{22}$/
 /** `GET projects` holds at most 100 projects and 2,000 members; `…/chats` at most 200 rows. */
@@ -214,6 +222,11 @@ export interface DeviceSummary {
   revoked_at: number | null
   key_fingerprint: string
   current: boolean
+  /** Visas only (pairing.md 10.7): "owner" | "staff" | "viewer"; absent for CLI-paired phones. */
+  role?: 'owner' | 'staff' | 'viewer' | null
+  /** A pending Visa phone: who it waits for, and its deadline (AC-104 countdown). */
+  approver?: 'ops' | 'owner' | 'recovery' | null
+  pending_until?: number | null
 }
 
 export interface IntegrationsSummary {
@@ -424,6 +437,24 @@ export class DeviceClient {
   answerQuestion(questionId: string, body: Record<string, unknown>): Promise<unknown> {
     if (!QUESTION_ID.test(questionId)) throw new Error('bad question id')
     return this.call('POST', `${API.questions}/${questionId}/answer`, body)
+  }
+
+  // ---- Offer cards (spec §8.1; the connector's offers routes). Accept starts work; it approves
+  // nothing and reaches no merge/deploy/publish/spend path (O-4, O-13).
+
+  /** The open and snoozed offers the Inbox pins (newest last; the group orders them). */
+  offers(): Promise<unknown> {
+    return this.call('GET', API.offers, undefined, MAX_INBOX_BYTES)
+  }
+
+  offer(offerId: string): Promise<unknown> {
+    if (!OFFER_ID.test(offerId)) throw new Error('bad offer id')
+    return this.call('GET', `${API.offers}/${offerId}`)
+  }
+
+  answerOffer(offerId: string, body: Record<string, unknown>): Promise<unknown> {
+    if (!OFFER_ID.test(offerId)) throw new Error('bad offer id')
+    return this.call('POST', `${API.offers}/${offerId}/answer`, body)
   }
 
   /** Hand this phone's push token to this backend (never to the relay). */

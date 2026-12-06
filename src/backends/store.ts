@@ -33,8 +33,9 @@ export interface BackendRecord {
    * Absent = CLI/QR-paired, which keeps full operator scope (pairing.md 10, spec 3.1).
    */
   role?: 'owner' | 'staff' | 'viewer'
-  /** Who confirms a pending Visa device: Muchiround ops (first owner phone) or the owner. */
-  approver?: 'ops' | 'owner'
+  /** Who confirms a pending Visa device: Muchiround ops (first owner phone), the owner, or nobody
+   *  — a recovery (AC-104) becomes the owner phone by itself after 72 h. */
+  approver?: 'ops' | 'owner' | 'recovery'
   /** Unix seconds: a pending Visa device not confirmed by then counts as denied. */
   pendingUntil?: number
   /** The Visa organization id and its display name (the business). Identifiers only. */

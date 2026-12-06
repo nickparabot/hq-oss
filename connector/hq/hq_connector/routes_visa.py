@@ -6,8 +6,16 @@
 * ``POST pair/visa`` (token route, stage ``register``): body ``{visa_token, id_token}``. The JWS is
   signed by the NEW device key and carries ``ath = b64url(SHA-256(visa_token))`` and the challenge
   as ``nonce``. Both Visa tokens are verified offline (C-V1, static JWKS file), their ``jti``s burned.
-  The device is created PENDING (Q-3a, SR-41): the first owner phone waits for ops
-  (``hermes hq devices confirm``), every other phone for an owner phone.
+  The device is created here: the FIRST owner phone of a tenant whose org MFA is ops-attested
+  (``hq.visa.first_owner_auto_adopt`` + a recorded ``provision.py mfa verify`` date) is created
+  **active** in this one request (SR-43 / PO-1, ``approved_by='visa:first-owner'``, audit
+  ``first_owner_adopted``); every other phone is created PENDING — staff/viewer/an owner's next phone
+  for an owner phone's Class 3 signature (SR-41), and a first owner on a tenant with no attestation
+  for ops ``hermes hq devices confirm`` (the fallback, unchanged).
+* ``POST pair/visa`` (token route, stage ``link``): SR-43's second half — the SAME path and body, but
+  the JWS names an identity for an ALREADY PAIRED device and is signed by that device's registered
+  transport key. An owner seat is attached at once; staff/viewer is held pending the owner's
+  signature. ``store.link_visa_device`` owns the decision from its own row.
 * ``POST devices/{id}/confirm-by-owner`` (device bearer): an active owner device approves or denies
   a pending Visa device with its Class 3 approval-key signature (``approvals.py``).
 
@@ -19,6 +27,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import time
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -26,8 +35,8 @@ from fastapi.responses import JSONResponse
 
 from . import audit as _audit
 from .constants import (
-    DEVICE_TYP, MAX_TOKEN_LIFETIME_S, OWNER_CONFIRMS_PER_10_MIN, PROVIDER_NAME, VISA_CHALLENGES_PER_MIN,
-    VISA_REDEEM_GLOBAL_PER_MIN, VISA_REDEEM_PER_SUB_PER_MIN)
+    DEVICE_TYP, MAX_TOKEN_LIFETIME_S, OWNER_CONFIRMS_PER_10_MIN, PROVIDER_NAME, RECOVERY_DELAY_S,
+    VISA_CHALLENGES_PER_MIN, VISA_REDEEM_GLOBAL_PER_MIN, VISA_REDEEM_PER_SUB_PER_MIN)
 from .jws import b64url_encode
 from .provider import TokenRejected
 from .ratelimit import SlidingWindowLimiter
@@ -118,7 +127,11 @@ def add_routes(router: APIRouter, provider: Callable[[], Any], session: Callable
 
     @router.post("/pair/visa")
     async def pair_visa(request: Request) -> Any:
-        if not _principal_ok(request, "register"):
+        # Two halves of SR-43 share this route: stage "register" (a new phone joins) and stage
+        # "link" (an ALREADY PAIRED device attests to its own Visa identity). Same path, same body,
+        # same bearer shape — the signed stage decides which, so the edge allowlist needs no row.
+        link = _principal_ok(request, "link")
+        if not link and not _principal_ok(request, "register"):
             raise HTTPException(status_code=401, detail="Unauthorized")
         ip = _audit.client_ip(request)
         if not visa_redeem_global_limiter.allow("*"):
@@ -128,7 +141,7 @@ def add_routes(router: APIRouter, provider: Callable[[], Any], session: Callable
         if verifier is None:
             return JSONResponse({"error": "visa_disabled"}, status_code=404)
         try:
-            claims = p.parse_visa_pair_token(_bearer(request), stage="register")
+            claims = p.parse_visa_pair_token(_bearer(request), stage="link" if link else "register")
         except TokenRejected as exc:
             _audit.audit("visa_pair", outcome="rejected", reason=exc.reason, ip=ip)
             raise HTTPException(status_code=401, detail="Unauthorized")
@@ -176,20 +189,66 @@ def add_routes(router: APIRouter, provider: Callable[[], Any], session: Callable
             return JSONResponse({"error": "visa_token", "reason": exc.code}, status_code=401)
         if not visa_redeem_sub_limiter.allow(tt.sub):
             return _rate_limited("visa_pair", ip, sub=tt.sub)
+        if link:
+            # SR-43 link step: the JWS key is an existing device's transport key, so the store
+            # decides from its own row. An owner seat applies now; staff/viewer waits for an owner
+            # phone (SR-41) — recorded on that same row, not on a new device.
+            try:
+                device, applied = p.store.link_visa_device(
+                    key=claims.key, approval_key=claims.approval_key, role=tt.role, visa_sub=tt.sub,
+                    visa_org=tt.organization_id, email=it.email, visa_name=it.name)
+            except RedeemError as exc:
+                _audit.audit("visa_link_acquired", outcome="rejected", reason=exc.code, sub=tt.sub,
+                             org=tt.organization_id, role=tt.role, client_id=tt.client_id,
+                             auth_time=it.auth_time, ip=ip)
+                return JSONResponse({"error": exc.code}, status_code=exc.status)
+            _audit.audit("visa_link_acquired", outcome="ok", device_id=device.id, label=device.label,
+                         status=device.status, role=device.role or device.link_role, sub=tt.sub,
+                         org=tt.organization_id, client_id=tt.client_id, auth_time=it.auth_time,
+                         approver="self" if applied else "owner", ip=ip)
+            return JSONResponse(status_code=201, headers={"Cache-Control": "no-store"}, content={
+                "device_id": device.id, "status": device.status, "label": device.label,
+                "applied": applied, "role": device.role or None,
+                "link_role": device.role if applied else device.link_role,
+                "approver": "" if applied else "owner",
+                "pending_until": None if applied else device.link_until,
+                "backend_origin": p.settings.public_origin,
+                "token": {"typ": DEVICE_TYP, "alg": "ES256", "max_lifetime_s": MAX_TOKEN_LIFETIME_S},
+            })
+        now = int(time.time())
         try:
             device = p.store.register_visa_device(
                 key=claims.key, approval_key=claims.approval_key, name=claims.name, role=tt.role,
-                visa_sub=tt.sub, visa_org=tt.organization_id, email=it.email, visa_name=it.name)
+                visa_sub=tt.sub, visa_org=tt.organization_id, email=it.email, visa_name=it.name,
+                first_owner_auto_adopt=p.settings.visa.auto_adopts_first_owner, now=now)
         except RedeemError as exc:
             _audit.audit("visa_pair", outcome="rejected", reason=exc.code, sub=tt.sub, org=tt.organization_id,
                          role=tt.role, client_id=tt.client_id, auth_time=it.auth_time, ip=ip)
             return JSONResponse({"error": exc.code}, status_code=exc.status)
-        _audit.audit("visa_pair", outcome="ok", device_id=device.id, label=device.label, status=device.status,
-                     sub=tt.sub, org=tt.organization_id, role=tt.role, client_id=tt.client_id,
-                     auth_time=it.auth_time, approver=device.approver, ip=ip)
+        # SR-43 / PO-1 (C-c): both records carry the store's clock, so the audit line and the
+        # device_paired event written in that transaction have the same timestamp and device id.
+        _audit.audit("visa_pair", outcome="ok", ts=now, device_id=device.id, label=device.label,
+                     status=device.status, sub=tt.sub, org=tt.organization_id, role=tt.role,
+                     client_id=tt.client_id, auth_time=it.auth_time, approver=device.approver, ip=ip)
+        if device.first_owner_adopted:
+            _audit.audit("first_owner_adopted", outcome="ok", ts=now, device_id=device.id, sub=tt.sub,
+                         org=tt.organization_id, role=tt.role, auth_time=it.auth_time, ip=ip)
+        if device.approver == "recovery":
+            # AC-104 T0: the ops channel is told the moment a recovery starts, so a business
+            # whose Visa account was stolen cannot be taken over quietly. T+72 h is logged the
+            # same way, where the phone is activated (provider.authenticate_device_token).
+            _audit.audit("owner_recovery_started", device_id=device.id, label=device.label,
+                         org=device.visa_org, sub=tt.sub, until=device.pending_until, ip=ip)
+            _log.error("hq-connector: owner_recovery_started: org=%s device=%s label=%r sub=%s until=%s "
+                       "(%d h)", device.visa_org, device.id, device.label, tt.sub, device.pending_until,
+                       RECOVERY_DELAY_S // 3600)
         return JSONResponse(status_code=201, headers={"Cache-Control": "no-store"}, content={
             "device_id": device.id, "status": device.status, "label": device.label, "role": device.role,
+            # SR-43 compat: a shipped app refuses a 201 without ``approver`` and a numeric
+            # ``pending_until`` (src/visa/pair.ts), so both stay on an ACTIVE first-owner row too.
+            # ``first_owner`` is additive: an app that knows it shows the first-owner done copy.
             "approver": device.approver, "pending_until": device.pending_until,
+            "first_owner": device.first_owner_adopted,
             "backend_origin": p.settings.public_origin,
             "token": {"typ": DEVICE_TYP, "alg": "ES256", "max_lifetime_s": MAX_TOKEN_LIFETIME_S},
         })

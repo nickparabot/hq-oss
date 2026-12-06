@@ -1,0 +1,137 @@
+{
+  "_READ_ME": "Household profile for the HQ starter team (chief of staff, shopper, accounting). The household, its members, shops and money in seed/ are FICTIONAL and stay fictional. Every field with status DEMO is a stand-in so a new tenant boots with something sensible to do; it is NOT a fact about the owner and must never be presented as one outside the SIMULATED test. 'ask' points to the onboarding question. When the owner answers, Product sets value + status CONFIRMED and the tenant is re-seeded. There are no card numbers, bank account numbers or PINs anywhere in this bundle, by design.",
+  "name": {
+    "value": "Demo Household",
+    "status": "DEMO",
+    "ask": "[OWNER: what the household is called, e.g. 'the Mangwiro house'] (onboarding 1)"
+  },
+  "owner": {
+    "name": {
+      "value": "{{OWNER_NAME}}",
+      "status": "CONFIRMED",
+      "ask": ""
+    },
+    "approvals_surface": "HQ app (Decisions inbox) only",
+    "timezone": {
+      "value": "Africa/Harare",
+      "status": "DEMO",
+      "ask": "[OWNER: your city and timezone] (onboarding 2)"
+    },
+    "first_language": {
+      "value": "English",
+      "status": "DEMO",
+      "ask": "[OWNER: language you want briefs in] (onboarding 12)"
+    }
+  },
+  "currency": {
+    "value": "USD",
+    "status": "DEMO",
+    "ask": "[OWNER: the currency you actually pay in] (onboarding 3)"
+  },
+  "members": {
+    "count": {
+      "value": 4,
+      "status": "DEMO",
+      "ask": "[OWNER: who lives in the house] (onboarding 4)"
+    },
+    "can_tell_agents_what_to_do": {
+      "value": "owner only",
+      "status": "CONFIRMED",
+      "ask": ""
+    }
+  },
+  "week": {
+    "value": {
+      "brief": "06:45 Mon-Sat",
+      "plan": "19:30 the evening before",
+      "shop_day": "Thu",
+      "weekly_review": "Sun 17:00"
+    },
+    "status": "DEMO",
+    "ask": "[OWNER: what time you wake, when you want the brief, which day you shop] (onboarding 5)"
+  },
+  "shopping": {
+    "standing_order_day": {
+      "value": "Thursday",
+      "status": "DEMO",
+      "ask": "[OWNER: which day the big shop happens] (onboarding 6)"
+    },
+    "standing_stores": {
+      "value": [
+        "ST01",
+        "ST02"
+      ],
+      "status": "DEMO",
+      "ask": "[OWNER: where you actually shop. Never invent a store, price or delivery slot, and never send an order without approval.] (onboarding 6)"
+    },
+    "max_open_order_cards": {
+      "value": 2,
+      "status": "CONFIRMED",
+      "ask": ""
+    },
+    "substitution_rule": {
+      "value": "draft only, always show the price difference",
+      "status": "CONFIRMED",
+      "ask": ""
+    }
+  },
+  "budget": {
+    "monthly_total_usd": {
+      "value": 1125.0,
+      "status": "DEMO",
+      "ask": "[OWNER: your monthly budget by category] (onboarding 7)"
+    },
+    "overspend_alert_pct": {
+      "value": 10,
+      "status": "CONFIRMED",
+      "ask": ""
+    },
+    "receipt_window_days": {
+      "value": 30,
+      "status": "DEMO",
+      "ask": "[OWNER: how long receipts are kept] (onboarding 9)"
+    },
+    "bill_reminder_days": {
+      "value": 7,
+      "status": "CONFIRMED",
+      "ask": ""
+    }
+  },
+  "payments": {
+    "never": [
+      "store card numbers, expiry dates, security codes, bank logins, one-time codes",
+      "pay a bill, buy a token, place an order, move money",
+      "hold a card in a file, a card title, a log or a message"
+    ],
+    "how_bills_are_paid": {
+      "value": "the owner pays in their own banking app; agents remind and record",
+      "status": "CONFIRMED",
+      "ask": ""
+    }
+  },
+  "addresses": {
+    "rule": "one file, state/private/addresses.csv; the chief writes, the shopper reads HOME only, accounting never opens it",
+    "retention": {
+      "value": "keep while the household is active; clear nothing silently",
+      "status": "DEMO",
+      "ask": "[OWNER: how long we keep addresses and school details] (onboarding 9)"
+    }
+  },
+  "simulation": {
+    "whatsapp": "simulated",
+    "stores": "simulated",
+    "payments": "simulated",
+    "email": "simulated",
+    "every_external_action": "written to outbox/<agent>/ and marked SIMULATED"
+  },
+  "top_jobs_to_take_off_their_plate": {
+    "value": [
+      "the weekly shop list",
+      "knowing what's in the house",
+      "which bill is due",
+      "what did we spend this month"
+    ],
+    "status": "DEMO",
+    "ask": "[OWNER: the three jobs you'd most like off your plate] (onboarding 8)"
+  }
+}

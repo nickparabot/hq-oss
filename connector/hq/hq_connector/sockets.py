@@ -29,6 +29,12 @@ WS_CLOSE_REVOKED = 4403
 
 ticket_limiter = SlidingWindowLimiter(WS_TICKETS_PER_MIN_PER_DEVICE, 60.0)
 
+# P2: the allowance wall the ws-ticket wrapper consults. A slot rather than a closure because the
+# wrapper is installed when the provider is enabled (``_enable``) and the wall is built afterwards
+# from ``hq.usage`` (``_register_metering``). ``unavailable`` is set when the wall could not be
+# installed at all: minting then refuses (fail closed) instead of handing out an unchecked ticket.
+_WALL: dict = {"wall": None, "unavailable": ""}
+
 # B1 / SR-7: what a revoke does NOT do. Core does not track the kanban-events and audio
 # WebSockets, so they survive a revoke until they disconnect or the dashboard restarts.
 REVOKE_SURVIVORS = ("kanban-events", "audio")
@@ -101,15 +107,30 @@ def on_revoked(device_id: str) -> dict:
 
 # ---- ws-ticket mint cap --------------------------------------------------------------------
 
-def install_ticket_limiter() -> bool:
-    """Wrap ``ws_tickets.mint_ticket`` so an hq-device may mint at most 30 tickets a minute.
-    Other providers pass through untouched. Idempotent.
+def mark_metering_unavailable(reason: str) -> None:
+    """The wall could not be installed in this process: hq-device tickets must be refused.
+
+    ``mint_ticket`` checks this before minting (fail closed). ``reason`` is a short code for the
+    audit row, never shown to the app.
+    """
+    _WALL["unavailable"] = reason or "metering_unavailable"
+
+
+def install_ticket_limiter(wall=None) -> bool:
+    """Wrap ``ws_tickets.mint_ticket`` so an hq-device may mint at most 30 tickets a minute, and a
+    staff seat at its business's allowance wall is refused with an explainable 402 (P2, Kuda
+    decision 3: hard stop for staff, degrade for the owner). Other providers pass through
+    untouched. Idempotent, and the wall may be attached after the wrapper exists: the provider is
+    enabled (``_enable``) before the metering wall is built (``_register_metering``).
 
     The wrapper is transparent: every keyword core's ``mint_ticket`` takes rides through to it
     (``extra``, and ``issuer``, which v0.23.1 added and ``POST /api/auth/ws-ticket`` now passes).
     A dropped keyword here is not a rate-limit bug, it is a 500 on the whole ws-ticket route —
     core resolves ``mint_ticket`` at call time, so this is the function it calls.
     """
+    if wall is not None:
+        _WALL["wall"] = wall  # later calls only attach the wall; the wrapper is installed once
+        _WALL["unavailable"] = ""  # a real wall supersedes an earlier install failure
     try:
         from hermes_cli.dashboard_auth import ws_tickets
     except Exception:  # pragma: no cover - not a dashboard-capable install
@@ -119,12 +140,38 @@ def install_ticket_limiter() -> bool:
         return True
 
     def mint_ticket(*, user_id: str, provider: str, **kwargs):
-        if provider == PROVIDER_NAME and not ticket_limiter.allow(user_id):
-            from fastapi import HTTPException
+        if provider == PROVIDER_NAME:
+            unavailable = str(_WALL.get("unavailable") or "")
+            if unavailable:
+                # The wall is not installed, so a ticket would be unchecked. Refuse instead:
+                # an allowance that silently stops being enforced is worse than a closed door.
+                from fastapi import HTTPException
 
-            from .audit import audit
-            audit("ws_ticket_rate_limited", device_id=user_id[len(USER_ID_PREFIX):], outcome="429")
-            raise HTTPException(status_code=429, detail="ws-ticket rate limit")
+                from .audit import audit
+                audit("ws_ticket_refused", device_id=user_id[len(USER_ID_PREFIX):],
+                      reason=unavailable, outcome="503")
+                raise HTTPException(status_code=503, detail=(
+                    "The usage check is unavailable right now, so chat cannot open. "
+                    "Nothing was charged; try again in a moment."))
+            if not ticket_limiter.allow(user_id):
+                from fastapi import HTTPException
+
+                from .audit import audit
+                audit("ws_ticket_rate_limited", device_id=user_id[len(USER_ID_PREFIX):], outcome="429")
+                raise HTTPException(status_code=429, detail="ws-ticket rate limit")
+            # P2: the wall. Refuse before minting so a stopped staff seat cannot open a chat
+            # socket; the app shows ``detail`` as-is.
+            active_wall = _WALL["wall"]
+            if active_wall is not None:
+                from fastapi import HTTPException
+
+                try:
+                    active_wall.check_ticket(user_id[len(USER_ID_PREFIX):])
+                except Exception as exc:
+                    message = getattr(exc, "message", "")
+                    if not message:
+                        raise
+                    raise HTTPException(status_code=402, detail=message) from exc
         ticket = current(user_id=user_id, provider=provider, **kwargs)
         if provider == PROVIDER_NAME:  # SR-6: attribute each /api/ws session to a device
             from .audit import audit

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""tenant-seed: (re)seed a team bundle into a running tenant, without a redeploy.
+
+    deploy/tenant/bin/tenant-seed <slug> <bundle-dir> --team-name "..." --owner-name "..."
+        [--start YYYY-MM-DD] [--routines paused|active|none]
+
+<bundle-dir> is a team folder in Product's layout (README.md, routines.yaml, profiles/<slug>/SOUL.md,
+seed/ with generate_seed.py), e.g. a checkout of
+company-repo product/deliverables/2026-10-31-salon-team, or a vendored copy under
+deploy/tenant/teams/ (salon-v1.1 = Product PR #177 head 49c6704; starter-v1 = Product PR #275 head
+959b4c2). The bundle picks its own root, cron namespace and live-file map from routines.yaml and
+seed/_meta.json, so this script needs no per-team option beyond the name. The bundle is streamed into the
+container's /tmp over SSH (no host mount, nothing left on the host disk) and seeded by
+/opt/hq/tenant/hq_tenant.py seed-team --bundle as the agent user, then deleted.
+
+Guards: answer_key/ is never sent (agents must not see it) and inbox `test_expectation` notes are
+stripped again in the container. Re-seeding replaces SOULs, README, routines and seed/, and keeps
+live state/ and everything the agents wrote. Only FICTIONAL client data until Legal's terms land.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import secrets
+import sys
+import tarfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _tenantlib as L  # noqa: E402
+
+PY = "/opt/hermes/.venv/bin/python"
+
+
+def bundle_tar(src: Path) -> bytes:
+    if not (src / "routines.yaml").exists() or not (src / "profiles").is_dir() or not (src / "seed").is_dir():
+        raise L.die(f"{src} is not a team bundle (routines.yaml, profiles/, seed/)")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for p in sorted(src.rglob("*")):
+            rel = p.relative_to(src)
+            if rel.parts[0] == "answer_key" or "__pycache__" in rel.parts or p.suffix == ".pyc":
+                continue
+            if p.is_file() and not p.is_symlink():
+                ti = tar.gettarinfo(str(p), arcname=str(Path("bundle") / rel))
+                ti.uid = ti.gid = 0
+                ti.uname = ti.gname = ""
+                ti.mode = 0o644
+                with p.open("rb") as f:
+                    tar.addfile(ti, f)
+    return buf.getvalue()
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="tenant-seed")
+    ap.add_argument("slug")
+    ap.add_argument("bundle")
+    names = ap.add_mutually_exclusive_group(required=True)
+    names.add_argument("--team-name", help="the team's name as the owner sees it (e.g. \"Demo Household\")")
+    names.add_argument("--salon-name", dest="team_name", help="alias of --team-name (older spelling)")
+    ap.add_argument("--owner-name", required=True)
+    ap.add_argument("--start")
+    ap.add_argument("--routines", choices=("paused", "active", "none"), default="paused")
+    ap.add_argument("--reset-state", action="store_true", help="replace <root>/state/ from the new seed (FICTIONAL only)")
+    a = ap.parse_args(argv)
+    t = L.load(a.slug)
+    data = bundle_tar(Path(a.bundle).resolve())
+    tmp = f"/tmp/hq-bundle-{secrets.token_hex(6)}"
+    L.dexec(t, f"umask 077 && mkdir {tmp} && tar -x -C {tmp}", input_bytes=data)
+    try:
+        args = [PY, "/opt/hq/tenant/hq_tenant.py", "seed-team", "bundle", "--bundle", f"{tmp}/bundle",
+                "--team-name", a.team_name, "--owner-name", a.owner_name, "--routines", a.routines]
+        if a.start:
+            args += ["--start", a.start]
+        if a.reset_state:
+            args += ["--reset-state"]
+        import shlex
+        r = L.dexec(t, " ".join(shlex.quote(x) for x in args), check=False, timeout=900)
+        sys.stdout.write(r.stdout.decode())
+        sys.stderr.write(r.stderr.decode())
+        if r.returncode:
+            raise L.die(f"seed-team exited {r.returncode}")
+    finally:
+        L.dexec(t, f"rm -rf {tmp}", check=False)
+    t.setdefault("seeds", []).append({"bundle": str(Path(a.bundle).resolve()), "team": a.team_name,
+                                      "routines": a.routines})
+    L.save(t)
+    return 0
+
+
+if __name__ == "__main__":
+    L.main_guard(main)()

@@ -142,6 +142,70 @@ MIGRATIONS: list[str] = [
       detail      TEXT
     );
     """,
+    # 2: E2 per-profile allow-lists, stored and enforced in the broker (BR-8, SR-C10, AC-8). The
+    # container can't change them: only the ops CLI (and later the owner's app, E8) writes here.
+    """
+    CREATE TABLE profile_tools (
+      profile_id  TEXT NOT NULL REFERENCES profiles(profile_id),
+      tenant_id   TEXT NOT NULL REFERENCES tenants(tenant_id),
+      toolkit     TEXT NOT NULL,
+      tool        TEXT NOT NULL,                     -- Composio slug, classified in catalog/
+      granted_at  INTEGER NOT NULL,
+      PRIMARY KEY (profile_id, tool)
+    );
+    CREATE INDEX profile_tools_scope ON profile_tools(tenant_id, profile_id);
+    """,
+    # 3: E3 connect flow (spike §5; SR-C5, SR-C6, SR-C13 option a). Owned by connect_store.py.
+    """
+    -- Which Composio auth config connects each toolkit (managed or custom: GBP and WhatsApp use
+    -- custom ones, D4/D13/D16). Ops-set with `hqc app-set`; auth config ids are not secret.
+    CREATE TABLE catalogue (
+      toolkit         TEXT PRIMARY KEY,
+      auth_config_id  TEXT NOT NULL,
+      auth_kind       TEXT NOT NULL CHECK (auth_kind IN ('managed', 'custom')),
+      updated_at      INTEGER NOT NULL
+    );
+    -- Which toolkits each profile may use (R5). E3 reads it for "the toolkit is in some profile's
+    -- allow-list" (AC-3); E2 hangs the per-tool allow-list off the same rows.
+    CREATE TABLE profile_toolkits (
+      profile_id  TEXT NOT NULL REFERENCES profiles(profile_id),
+      tenant_id   TEXT NOT NULL REFERENCES tenants(tenant_id),
+      toolkit     TEXT NOT NULL,
+      created_at  INTEGER NOT NULL,
+      PRIMARY KEY (profile_id, toolkit)
+    );
+    CREATE INDEX profile_toolkits_tenant ON profile_toolkits(tenant_id, toolkit);
+    ALTER TABLE device_keys ADD COLUMN jkt TEXT;
+    ALTER TABLE device_keys ADD COLUMN visa_sub_hash TEXT;
+    ALTER TABLE device_keys ADD COLUMN name TEXT;
+    CREATE UNIQUE INDEX device_keys_jkt ON device_keys(jkt);
+    ALTER TABLE connect_attempts ADD COLUMN origin TEXT NOT NULL DEFAULT 'device';
+    ALTER TABLE connect_attempts ADD COLUMN device_key_id TEXT;
+    ALTER TABLE connect_attempts ADD COLUMN redirect_url TEXT;
+    ALTER TABLE connect_attempts ADD COLUMN state_hash BLOB;
+    ALTER TABLE connect_attempts ADD COLUMN pkce_verifier TEXT;
+    ALTER TABLE connect_attempts ADD COLUMN oidc_nonce TEXT;
+    ALTER TABLE connect_attempts ADD COLUMN silent_tried INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE connect_attempts ADD COLUMN owner_sub_hash TEXT;
+    ALTER TABLE connect_attempts ADD COLUMN connection_id TEXT;
+    ALTER TABLE connect_attempts ADD COLUMN reason TEXT;
+    ALTER TABLE connect_attempts ADD COLUMN updated_at INTEGER;
+    CREATE UNIQUE INDEX connect_attempts_state ON connect_attempts(state_hash);
+    CREATE INDEX connect_attempts_live ON connect_attempts(tenant_id, toolkit, status);
+    ALTER TABLE connections ADD COLUMN auth_kind TEXT;
+    -- Broker challenges for device-signed requests and enrolment: single use, short-lived.
+    CREATE TABLE challenges (
+      challenge_hash  BLOB PRIMARY KEY,
+      expires_at      INTEGER NOT NULL
+    );
+    -- Replay cache for Visa token and enrolment JWS ids.
+    CREATE TABLE seen_jti (
+      ns          TEXT NOT NULL,
+      jti_hash    BLOB NOT NULL,
+      expires_at  INTEGER NOT NULL,
+      PRIMARY KEY (ns, jti_hash)
+    );
+    """,
 ]
 
 MAX_EVENT_DATA = 8 * 1024
@@ -504,6 +568,153 @@ class Store:
                 (self._now(), seq),
             )
         return True
+
+    # -- allow-lists (ops CLI writes; the MCP surface reads) ----------------------------------
+
+    def _need_profile(self, slug: str, profile: str) -> tuple[Tenant, str]:
+        check_profile(profile)
+        t = self._need_tenant(slug)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT profile_id FROM profiles WHERE tenant_id = ? AND name = ?",
+                (t.tenant_id, profile),
+            ).fetchone()
+        if row is None:
+            raise StoreError(f"no profile {slug}/{profile}; use `hqc profile-token` first")
+        return t, row[0]
+
+    def grant_tools(self, slug: str, profile: str, toolkit: str, tools: list[str]) -> int:
+        """Add tools to a profile's allow-list. The caller (cli) has checked them against the
+        catalogue. Returns how many were new."""
+        t, profile_id = self._need_profile(slug, profile)
+        now, added = self._now(), 0
+        with self._tx():
+            for tool in tools:
+                cur = self._db.execute(
+                    "INSERT OR IGNORE INTO profile_tools (profile_id, tenant_id, toolkit, tool, "
+                    "granted_at) VALUES (?, ?, ?, ?, ?)",
+                    (profile_id, t.tenant_id, toolkit, tool, now),
+                )
+                added += cur.rowcount
+            if added:
+                self._activity("allow.grant", t.tenant_id, profile_id,
+                               json.dumps({"app": toolkit, "tools": added}))
+        return added
+
+    def revoke_tools(self, slug: str, profile: str, toolkit: str,
+                     tools: list[str] | None = None) -> int:
+        """Remove tools (or the whole toolkit when `tools` is None). Returns how many went."""
+        t, profile_id = self._need_profile(slug, profile)
+        with self._tx():
+            if tools is None:
+                cur = self._db.execute(
+                    "DELETE FROM profile_tools WHERE profile_id = ? AND tenant_id = ? AND toolkit = ?",
+                    (profile_id, t.tenant_id, toolkit),
+                )
+                removed = cur.rowcount
+            else:
+                removed = 0
+                for tool in tools:
+                    removed += self._db.execute(
+                        "DELETE FROM profile_tools WHERE profile_id = ? AND tenant_id = ? "
+                        "AND toolkit = ? AND tool = ?",
+                        (profile_id, t.tenant_id, toolkit, tool),
+                    ).rowcount
+            if removed:
+                self._activity("allow.revoke", t.tenant_id, profile_id,
+                               json.dumps({"app": toolkit, "tools": removed}))
+        return removed
+
+    def profile_allow_list(self, slug: str, profile: str) -> list[tuple[str, str]]:
+        t, profile_id = self._need_profile(slug, profile)
+        with self._lock:
+            return [tuple(r) for r in self._db.execute(
+                "SELECT toolkit, tool FROM profile_tools WHERE profile_id = ? AND tenant_id = ? "
+                "ORDER BY toolkit, tool", (profile_id, t.tenant_id)).fetchall()]
+
+    def allowed_tools(self, p: Principal) -> set[str]:
+        """The calling profile's allow-list (request path; scoped to the principal in SQL)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT tool FROM profile_tools WHERE tenant_id = ? AND profile_id = ?",
+                (p.tenant_id, p.profile_id),
+            ).fetchall()
+        return {r[0] for r in rows}
+
+    # -- Composio sessions (broker-side only, SR-C3) -----------------------------------------
+
+    def session_for(self, p: Principal) -> tuple[str, str] | None:
+        """(session_id, config_hash) of the profile's session, or None."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT session_id, config_hash FROM composio_sessions "
+                "WHERE profile_id = ? AND tenant_id = ?",
+                (p.profile_id, p.tenant_id),
+            ).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def put_session(self, p: Principal, session_id: str, config_hash: str) -> None:
+        with self._tx():
+            self._db.execute(
+                "INSERT INTO composio_sessions (profile_id, tenant_id, session_id, config_hash, "
+                "created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(profile_id) DO UPDATE SET "
+                "session_id = excluded.session_id, config_hash = excluded.config_hash, "
+                "created_at = excluded.created_at WHERE composio_sessions.tenant_id = excluded.tenant_id",
+                (p.profile_id, p.tenant_id, session_id, config_hash, self._now()),
+            )
+            self._activity("session.create", p.tenant_id, p.profile_id)
+
+    def drop_session(self, p: Principal, reason: str) -> None:
+        with self._tx():
+            cur = self._db.execute(
+                "DELETE FROM composio_sessions WHERE profile_id = ? AND tenant_id = ?",
+                (p.profile_id, p.tenant_id),
+            )
+            if cur.rowcount:
+                self._activity("session.drop", p.tenant_id, p.profile_id,
+                               json.dumps({"reason": reason}))
+
+    # -- connections (E3 writes them; the MCP surface only reads the state) -------------------
+
+    def connection_state(self, p: Principal, toolkit: str) -> tuple[str, str | None] | None:
+        """(status, label) of the tenant's newest connection for a toolkit, or None. Only status
+        'on' is callable (spec AC-5 states: not_connected | connecting | on | paused | broken)."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT status, label FROM connections WHERE tenant_id = ? AND toolkit = ? "
+                "ORDER BY (status = 'on') DESC, updated_at DESC LIMIT 1",
+                (p.tenant_id, toolkit),
+            ).fetchone()
+        return (row[0], row[1]) if row else None
+
+    # -- holds (E2 stub: recorded, never executed; E6 owns decisions and execution) ------------
+
+    def add_held_stub(self, p: Principal, tool: str, args_hash: str, ttl_s: int) -> tuple[str, int]:
+        """A write call becomes a hold. E2 stores no content, so a stub hold can never execute
+        (at-most-once is trivially zero); E6 replaces this with the real hold path."""
+        decision_id = new_id("d")
+        now = self._now()
+        with self._tx():
+            self._db.execute(
+                "INSERT INTO holds (decision_id, tenant_id, profile_id, tool, args_hash, content, "
+                "status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, NULL, 'held', ?, ?)",
+                (decision_id, p.tenant_id, p.profile_id, tool, args_hash, now, now + ttl_s),
+            )
+        return decision_id, now + ttl_s
+
+    # -- Activity (metadata only, SR-C22, AC-10) ----------------------------------------------
+
+    ACTIVITY_CALL_KEYS = frozenset({"app", "tool", "class", "outcome", "ms", "decision_id"})
+
+    def record_call(self, p: Principal, **meta: Any) -> None:
+        """One Activity row per tool call. Only the keys in ACTIVITY_CALL_KEYS are accepted, so
+        no argument, result or provider text can be written here by mistake."""
+        bad = set(meta) - self.ACTIVITY_CALL_KEYS
+        if bad:
+            raise ValueError(f"activity metadata keys not allowed: {sorted(bad)}")
+        with self._tx():
+            self._activity("tool.call", p.tenant_id, p.profile_id,
+                           json.dumps(meta, sort_keys=True, separators=(",", ":")))
 
     # -- ops read-outs ----------------------------------------------------------------------
 

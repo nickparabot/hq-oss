@@ -88,7 +88,9 @@ def test_every_tenant_table_carries_tenant_id(store):
     tables = [r[0] for r in store._db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
     for t in tables:
-        if t in ("settings", "tenants", "activity"):
+        # Global, not tenant-reachable: ops settings, the toolkit -> auth config catalogue, unbound
+        # single-use challenges and the jti replay cache (E3).
+        if t in ("settings", "tenants", "activity", "catalogue", "challenges", "seen_jti"):
             continue
         cols = {r[1]: r for r in store._db.execute(f"PRAGMA table_info({t})")}
         assert "tenant_id" in cols, t

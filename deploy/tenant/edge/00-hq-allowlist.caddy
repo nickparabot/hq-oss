@@ -1,0 +1,402 @@
+# /etc/caddy/sites.d/00-hq-allowlist.caddy
+#
+# HQ mobile edge allowlist (Security addendum-1, SA-1..SA-9). Snippets only: this file
+# defines no site. hq.caddy and hq-dev.caddy import it. The "00-" prefix makes the
+# `import sites.d/*.caddy` glob load it first, because a snippet must be defined before
+# it is imported.
+#
+# Model: DEFAULT-DENY. A request is proxied only if it matches one of the named matchers
+# below (path + method + credential shape). Everything else gets a bare 404.
+# Changing this file is a security change: a PR with Anton's review (SA-9).
+#
+# Args when imported:  import hq_allowlist <upstream dial> <Host header sent upstream>
+#
+# Verified against Hermes v0.22.2 (d923a5eb487). Line references are in the addendum.
+# v1.1 (2026-10-30, t_18df35cb): section 2b, push registration + decision log routes for
+# C2/A6, reviewed against example-org/hq origin/main 6154725. Nothing else changed.
+# v1.2 (2026-10-31, t_6aa91133): section 2c, briefs feed GETs for A8, reviewed against
+# example-org/hq feat/a8-ops-play 1fa9a2e. Nothing else changed.
+# v1.3 (2026-10-31, t_7ce33f2d): section 2d, Ops PR + Deploy read GETs for A8 (C3 routes),
+# reviewed against example-org/hq feat/a8-followups bf0a08d. Nothing else changed.
+# v1.4 (2026-11-01): section 2e, agent media (security/deliverables/2026-11-hq-media-delivery.md).
+# v1.5 (2026-11-01, t_2b827d5e, HQ D11 C-V2; section 2f rides for Anton's review per SA-9):
+# section 2f, Visa sign-in pairing (two token routes, one credential shape) and owner approval of a
+# new device. Written against example-org/hq connector/visa-pair. Nothing else changed.
+
+(hq_proxy) {
+	reverse_proxy {args[0]} {
+		header_up Host {args[1]}
+		# No ambient credentials on this hostname: no cookies in, no cookies out.
+		header_up -Cookie
+		header_down -Set-Cookie
+		# The app is a native client. Strip Origin so the dashboard's WS Origin check
+		# (web_server_chat.py:183-193) does not compare it to the rewritten Host.
+		# Safe because no cookie ever reaches the backend from this hostname (no CSRF/CSWSH).
+		header_up -Origin
+		# Client-controlled hints the dashboard would otherwise honour.
+		header_up -X-Forwarded-Prefix
+		header_up -X-Hermes-Session-Token
+		header_down -Server
+	}
+}
+
+(hq_allowlist) {
+	# ---------- credential shapes (edge filter, NOT authentication) ----------
+	# Every device-authenticated REST matcher below repeats one regexp: a compact JWS whose
+	# protected header is EXACTLY {"alg":"ES256","typ":"hq-device+jwt"} (SA-4), i.e. the
+	# base64url prefix eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ, then payload,
+	# then an 86-char ES256 signature (64 bytes). A `basic`-provider token is one dot-less
+	# base64 blob (plugins/dashboard_auth/basic/__init__.py:87-90), so it can never match.
+	# The pairing proof uses typ "hq-pair+jwt" (prefix ...ImhxLXBhaXIrand0In0).
+	# v1.5: the Visa pairing proof uses typ "hq-visa-pair+jwt" (prefix ...EtcGFpcitqd3QifQ).
+
+	# ---------- hard rejects, before any routing ----------
+	# Credentials in URLs (SR-9): ?token= and ?internal= are accepted by the dashboard WS
+	# auth (web_server_chat.py:250-374). Never on this hostname.
+	@q_token query token=*
+	handle @q_token {
+		respond 400
+	}
+	@q_internal query internal=*
+	handle @q_internal {
+		respond 400
+	}
+
+	# ---------- 1. Pairing redemption (connector token route, SA-3) ----------
+	@pair_redeem {
+		method POST
+		path /api/plugins/hq/pair/redeem
+		header_regexp pair Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLXBhaXIrand0In0\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @pair_redeem {
+		request_body {
+			max_size 16KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# ---------- 2. Device-authenticated REST ----------
+	@rest_get {
+		method GET
+		path_regexp rget ^/api/plugins/hq/(capabilities|devices|inbox|events/[A-Za-z0-9_-]{1,128})$|^/api/profiles/sessions$|^/api/plugins/kanban/(board|boards|tasks/[A-Za-z0-9_-]{1,64}|tasks/[A-Za-z0-9_-]{1,64}/log|runs/[0-9]{1,20})$
+		header_regexp dget Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @rest_get {
+		request_body {
+			max_size 1KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	@rest_post {
+		method POST
+		path_regexp rpost ^/api/auth/ws-ticket$|^/api/audio/speak$|^/api/plugins/kanban/tasks/[A-Za-z0-9_-]{1,64}/comments$
+		header_regexp dpost Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @rest_post {
+		request_body {
+			max_size 256KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# Audio upload: base64 data URL of up to 25 MiB decoded (audio.py:49) ~= 34 MiB encoded.
+	@audio_upload {
+		method POST
+		path /api/audio/transcribe
+		header_regexp dupl Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @audio_upload {
+		request_body {
+			max_size 36MB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	@rest_patch {
+		method PATCH
+		path_regexp rpatch ^/api/plugins/kanban/tasks/[A-Za-z0-9_-]{1,64}$
+		header_regexp dpatch Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @rest_patch {
+		request_body {
+			max_size 64KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	@rest_delete {
+		method DELETE
+		path_regexp rdel ^/api/plugins/hq/devices/[A-Za-z0-9_-]{1,128}$
+		header_regexp ddel Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @rest_delete {
+		request_body {
+			max_size 1KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# ---------- 2b. Push registration + decision log (addendum v1.1, C2 / A6) ----------
+	# Reviewed against example-org/hq origin/main 6154725, connector/hq/hq_connector/
+	# routes_push.py (route table) and decisions.py (id format, field caps). Every route below
+	# is device-authenticated in the connector (push/registration and POST decisions* also
+	# require a paired-device session: routes_push.py device_session -> 403 otherwise).
+	# Decision ids are "dec_" + secrets.token_urlsafe(16) = exactly 22 base64url chars
+	# (decisions.py:35,177), so the edge regexp equals the connector's DECISION_ID_RE.
+	# One matcher per method+route so each gets the smallest body cap the connector can use.
+	@hq_push_get {
+		method GET
+		path_regexp hpget ^/api/plugins/hq/(push/registration|decisions|decisions/dec_[A-Za-z0-9_-]{22})$
+		header_regexp dhpget Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @hq_push_get {
+		request_body {
+			max_size 1KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# Body = {platform, token, channels}; FCM token <= 4096 ASCII (push.py:19), APNs <= 200,
+	# channels <= len(CHANNELS). Worst case ~4.5 KB.
+	@hq_push_register {
+		method POST
+		path /api/plugins/hq/push/registration
+		header_regexp dhpreg Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @hq_push_register {
+		request_body {
+			max_size 8KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# Body caps (decisions.py:37-42): question 16000 + options 20x500 + recommended 500 +
+	# chosen 500 + free_text 4000 + refs/profile ~340 = ~31,340 code points. The app's
+	# JSON.stringify emits raw UTF-8: at most 4 bytes per code point (escaped ASCII is 2), so
+	# a maximal valid body is ~125 KB. 192KB gives margin for keys and still sits below the
+	# 256KB generic POST cap. (The proposed 32KB would 413 a valid record
+	# with a long question snapshot or non-ASCII text, and record-before-deliver (AC-26) would
+	# then block the answer itself.)
+	@hq_decision_record {
+		method POST
+		path /api/plugins/hq/decisions
+		header_regexp dhpdec Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @hq_decision_record {
+		request_body {
+			max_size 192KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# Body = {result, reason}; reason <= 300 code points (decisions.py:42). Worst case ~1.9 KB.
+	@hq_decision_delivery {
+		method POST
+		path_regexp hpdlv ^/api/plugins/hq/decisions/dec_[A-Za-z0-9_-]{22}/delivery$
+		header_regexp dhpdlv Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @hq_decision_delivery {
+		request_body {
+			max_size 4KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	@hq_push_unregister {
+		method DELETE
+		path /api/plugins/hq/push/registration
+		header_regexp dhpdel Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @hq_push_unregister {
+		request_body {
+			max_size 1KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# ---------- 2c. Briefs feed (addendum v1.2, A8) ----------
+	# Reviewed against example-org/hq feat/a8-ops-play 1fa9a2e, connector/hq/hq_connector/
+	# routes_briefs.py (two GETs, no write route for a phone) and briefs.py (ids). Both routes
+	# call the connector's session check (401 without one) and share a 240/10 min limiter.
+	# Brief ids are "brf_" + secrets.token_urlsafe(16) = exactly 22 base64url chars
+	# (briefs.py:123). The connector accepts 16-32; the edge takes only what it generates.
+	# `?limit=` needs no rule: path_regexp ignores the query, and ?token=/?internal= are
+	# already refused above.
+	@hq_briefs_get {
+		method GET
+		path_regexp hbget ^/api/plugins/hq/(briefs|briefs/brf_[A-Za-z0-9_-]{22})$
+		header_regexp dhbget Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @hq_briefs_get {
+		request_body {
+			max_size 1KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# ---------- 2d. Ops PR + Deploy reads (addendum v1.3, A8 / C3) ----------
+	# Reviewed against example-org/hq feat/a8-followups bf0a08d: connector/hq/hq_connector/
+	# routes_integrations.py (route table, OWNER_RE), integrations.py (APP_NAME_RE, PR number
+	# 1..9999999) and the app's DeviceClient (src/backends/client.ts githubPr/deployApp). Every
+	# route calls the connector's caller check (401 without a device or operator session),
+	# shares the 240/10 min read limiter, and is read-only: the connector never merges or
+	# deploys (R6). The repo and the app must also be in the box's integrations allowlist,
+	# which the edge cannot see.
+	# Owner and name: OWNER_RE (the connector applies it to both). PR number: 1..9999999, no
+	# leading zero (the app's Number never prints one). App: APP_NAME_RE.
+	# `?repo=` on the list needs no rule: path_regexp ignores the query, and ?token=/?internal=
+	# are already refused above. Not here (default-deny): GET integrations (summary), asks*,
+	# POST asks/<id>/answer. The app does not call them yet; they need their own SA-9 review.
+	@hq_ops_get {
+		method GET
+		path_regexp hoget ^/api/plugins/hq/integrations/(github/prs|github/prs/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[1-9][0-9]{0,6}|deploy/apps|deploy/apps/[a-z0-9][a-z0-9_.-]{0,63})$
+		header_regexp dhoget Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @hq_ops_get {
+		request_body {
+			max_size 1KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# ---------- 2e. Agent media (addendum v1.4, M1; security/deliverables/2026-11-hq-media-delivery.md) ----------
+	# Two read-only GETs on the CONNECTOR, never the dashboard file routes: /api/media*,
+	# /api/files/* and /api/fs/* take a client-supplied PATH and stay default-deny (R-MEDIA-1,
+	# media design section 1). The phone names files only by an opaque id the connector minted
+	# for this device from a file the agent delivered in that session (SR-M-2..SR-M-6).
+	#  - manifest: /api/plugins/hq/sessions/<session id>/media   (?profile= rides the query;
+	#    path_regexp ignores it, and ?token=/?internal= are already refused above)
+	#  - content:  /api/plugins/hq/media/med_<22>   (Range: bytes=..., at most 8 MiB per response)
+	# Media ids are "med_" + secrets.token_urlsafe(16) = exactly 22 base64url chars (same shape as
+	# dec_/brf_). Session ids: Hermes state.db ids (e.g. 20261101_121434_9331e2), 1-128 chars.
+	# No thumbnail route in M1 (SR-M-14), no HEAD (the matcher is GET only), no write method.
+	# Caddy forwards Range / If-Range unchanged and does not touch a 206 (no `encode` on this site).
+	@hq_media_get {
+		method GET
+		path_regexp hmget ^/api/plugins/hq/(sessions/[A-Za-z0-9_-]{1,128}/media|media/med_[A-Za-z0-9_-]{22})$
+		# Defence in depth for R-MEDIA-1: a path or URL in the query never reaches the connector.
+		# (Separate `not` lines: keys inside ONE query matcher are AND-ed.)
+		not query path=*
+		not query url=*
+		not query file=*
+		header_regexp dhmget Authorization "^Bearer eyJhbGciOiJFUzI1NiIsInR5cCI6ImhxLWRldmljZStqd3QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @hq_media_get {
+		request_body {
+			max_size 1KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# ---------- 2f. Visa sign-in pairing + owner approval (addendum v1.5, D11 C-V2) ----------
+	# Written against example-org/hq connector/visa-pair, connector/hq/hq_connector/routes_visa.py and
+	# docs/protocol/pairing.md section 10. Both pair/visa paths are connector TOKEN routes: the bearer
+	# is an hq-visa-pair+jwt (exact header {"alg":"ES256","typ":"hq-visa-pair+jwt"}), self-signed by
+	# the NEW device key, <= 60 s, single-use jti. Its payload segment is larger than a device
+	# token's (two JWKs + name + nonce + ath): the connector caps it at 2000 chars
+	# (constants.VISA_PAIR_PAYLOAD_SEGMENT_MAX), the same cap as here, written {16,1000}{0,1000}
+	# because Go's RE2 refuses a repeat count above 1000.
+	# Body: challenge = none; pair/visa = {visa_token, id_token}, each <= 8192 chars (visa.py
+	# TOKEN_MAX_CHARS) -> <= ~16.5 KB. 24KB gives margin and sits well below the generic POST cap.
+	@visa_pair {
+		method POST
+		path_regexp vpair ^/api/plugins/hq/pair/visa(/challenge)?$
+		header_regexp vpairh Authorization "^Bearer eyJhbG...QifQ\.[A-Za-z0-9_-]{16,1000}[A-Za-z0-9_-]{0,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @visa_pair {
+		request_body {
+			max_size 24KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# Owner approval of a pending device (SR-41): device bearer of an OWNER phone; the connector also
+	# requires the phone's Class 3 approval-key signature and refuses staff/viewer/CLI devices (403).
+	# Device ids are "d_" + secrets.token_urlsafe(9) = exactly 12 base64url chars (store.py).
+	# Body = {decision, challenge (43), signature (86)} ~ 200 bytes.
+	@visa_confirm_by_owner {
+		method POST
+		path_regexp vconf ^/api/plugins/hq/devices/d_[A-Za-z0-9_-]{12}/confirm-by-owner$
+		header_regexp vconfh Authorization "^Bearer eyJhbG...QifQ\.[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$"
+	}
+	handle @visa_confirm_by_owner {
+		request_body {
+			max_size 1KB
+		}
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# ---------- 3. WebSockets (no Authorization header on an upgrade; ticket only) ----------
+	# /api/ws: the 30 s single-use ticket MUST ride the subprotocol (SR-9), never the URL.
+	@ws_gateway {
+		method GET
+		path /api/ws
+		header_regexp wsu Upgrade (?i)^websocket$
+		header_regexp wsp Sec-WebSocket-Protocol (^|,)\s*hermes-gateway-ticket\.[A-Za-z0-9_-]{32,64}\s*(,|$)
+		not query ticket=*
+	}
+	handle @ws_gateway {
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# Sibling WS routes call ws.accept() without echoing a subprotocol (audio.py:515,592;
+	# kanban plugin_api.py:1802). Subprotocol ticket is preferred; ?ticket= (single-use,
+	# 30 s, redacted from logs) is tolerated until Linus proves the subprotocol works there.
+	@ws_other {
+		method GET
+		path /api/audio/transcribe-stream /api/audio/speak-stream /api/plugins/kanban/events
+		header_regexp wsu2 Upgrade (?i)^websocket$
+	}
+	handle @ws_other {
+		import hq_proxy {args[0]} {args[1]}
+	}
+
+	# ---------- 4. Everything else: the SPA, /login, /auth/*, /api/pty, /api/config,
+	# /api/status, /api/env, /api/audio/voice-config, /api/console, /api/plugins/hq/admin/*,
+	# PUT/PATCH on push/registration or decisions, decisions/<id>/delivery via GET,
+	# any write to briefs (publishing is CLI/agent-tool only, on the box),
+	# integrations/* other than the four Ops reads, any non-GET on integrations/*, asks*,
+	# GET/PUT on pair/visa*, confirm-by-owner via any other method or id shape (v1.5),
+	# other plugins, every other method. ----------
+	handle {
+		respond 404
+	}
+}
+
+(hq_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		Cache-Control "no-store"
+		-Server
+	}
+}
+
+# Access log without credentials (SA-7). Caddy already redacts Authorization and Cookie
+# unless log_credentials is set; we delete them outright and also drop the WS subprotocol
+# (it carries the ticket) and every credential-bearing query parameter.
+# Arg: log file name (e.g. hq-access.log).
+(hq_log) {
+	log {
+		output file /var/log/caddy/{args[0]} {
+			roll_size 20MiB
+			roll_keep 10
+			roll_keep_for 720h
+		}
+		format filter {
+			request>headers>Authorization delete
+			request>headers>Cookie delete
+			request>headers>Sec-Websocket-Protocol delete
+			request>uri query {
+				replace ticket REDACTED
+				replace token REDACTED
+				replace internal REDACTED
+			}
+			resp_headers>Set-Cookie delete
+		}
+	}
+}

@@ -72,6 +72,23 @@ class Hooks:
         except Exception as exc:
             _log.warning("hq-connector: outbox write failed (resolved): %s", type(exc).__name__)
 
+    # ---- metering (P2) -----------------------------------------------------------------------
+
+    def on_session_start(self, session_id: str = "", **_: Any) -> None:
+        """P2: write the business onto an HQ session the moment it starts.
+
+        ``on_session_start`` fires with the session id only, so attribution reads the session's own
+        row (``source``, ``user_id`` -> device -> ``visa_org``) from the profile's ``state.db``.
+        Best-effort by contract: an unattributed session is reported by the rollup, never guessed.
+        """
+        if not session_id:
+            return
+        try:
+            from .metering import attribute_now
+            attribute_now(self._outbox().store, session_id)
+        except Exception as exc:
+            _log.warning("hq-connector: metering: attribution failed: %s", type(exc).__name__)
+
     # ---- hosted rooms (C-6) --------------------------------------------------------------------
 
     def on_room_member_activity(self, kind: str = "", room_id: str = "", payload: Any = None,
@@ -143,7 +160,7 @@ class Hooks:
 
     def register(self, ctx) -> list[str]:
         names = []
-        for name in HOOK_NAMES:
+        for name in HOOK_NAMES + ("on_session_start",):
             ctx.register_hook(name, getattr(self, name))
             names.append(name)
         return names

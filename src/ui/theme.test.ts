@@ -76,6 +76,16 @@ describe('D0 tokens (README §5)', () => {
     }
   })
 
+  it('ink-4 is a graphics-only step: 3:1 on the surface in both themes, quieter than ink-3', () => {
+    for (const scheme of ['light', 'dark'] as const) {
+      const c = colors[scheme]
+      // WCAG 1.4.11 non-text contrast: the fourth chart series must stay visible, not vanish.
+      expect(contrast(c.ink4, c.surface)).toBeGreaterThanOrEqual(3)
+      // A fourth, distinct step: quieter than ink-3 (which already passes as text).
+      expect(contrast(c.ink4, c.surface)).toBeLessThan(contrast(c.ink3, c.surface))
+    }
+  })
+
   it('maps every old usePalette key onto the new tokens (no stock blue left)', () => {
     const p = paletteFor(colors.light)
     expect(p).toEqual({

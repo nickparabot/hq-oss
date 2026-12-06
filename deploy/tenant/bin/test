@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# deploy/tenant test runner (bin/ci step "Tenant template"). Static checks on the compose template,
+# the Dockerfiles and the edge allowlist, plus unit tests of the boot/seed code and the operator
+# scripts with every network call faked. No Docker, no network, no real credentials.
+#   deploy/tenant/bin/test          all tests
+#   deploy/tenant/bin/test -k seed  a subset
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PY="${HQ_TENANT_PYTHON:-python3}"
+PINS=(pytest==8.3.5 pyyaml==6.0.3)
+STAMP="$("$PY" -c 'import sys; print(sys.version.split()[0])') ${PINS[*]}"
+VENV=.venv
+if [[ ! -x "$VENV/bin/python" || "$(cat "$VENV/.hq-stamp" 2>/dev/null)" != "$STAMP" ]]; then
+  rm -rf "$VENV"
+  "$PY" -m venv "$VENV"
+  env -u PYTHONPATH "$VENV/bin/python" -m pip install --disable-pip-version-check -q "${PINS[@]}"
+  echo "$STAMP" > "$VENV/.hq-stamp"
+fi
+export PYTHONDONTWRITEBYTECODE=1
+exec env -u PYTHONPATH "$VENV/bin/python" -m pytest -p no:cacheprovider tests "$@"

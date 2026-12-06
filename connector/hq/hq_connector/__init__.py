@@ -11,7 +11,8 @@ from .constants import CONNECTOR_VERSION, PAIR_REDEEM_PATH, PAIR_VISA_CHALLENGE_
 
 __version__ = CONNECTOR_VERSION
 _log = logging.getLogger("hq_connector")
-_state: dict = {"provider": None, "findings": [], "sender": None, "hooks": None}
+_state: dict = {"provider": None, "findings": [], "sender": None, "hooks": None, "wall": None,
+                "rollup": None}
 
 
 def get_provider():
@@ -37,6 +38,9 @@ def register(ctx) -> None:
     # no pairing config at all: it registers BEFORE the provider gate below, and the guard fails
     # open in a profile that has not enabled the feature (PR #245 §0.5).
     _register_questions(ctx, None)
+    # P0 attribution spine: the hook must exist in every process that can run an HQ turn, including
+    # a profile with no pairing config of its own (the device table lives in the root home).
+    _register_attribution(ctx)
 
     # FU-B6 (HQ-RS-2/HQ-RS-3): the method-dispatch guard belongs to the process that dispatches the
     # RPC — the dashboard. Only start its install watcher there; in a worker/CLI process
@@ -53,6 +57,7 @@ def register(ctx) -> None:
     _register_questions(ctx, provider)
     _register_hooks(ctx, provider)
     _register_tools(ctx, provider)
+    _register_metering(ctx, provider)
 
 
 def _store_factory():
@@ -85,6 +90,28 @@ def _register_questions(ctx, provider) -> None:
         _register_ask(ctx, _store_factory)
     except Exception as exc:
         _log.error("hq-connector: could not register kanban_ask: %s", type(exc).__name__)
+    try:
+        # Offers ride the same toolset rollout as kanban_ask (see tools_offers.py), so a profile
+        # that already has hq_questions gets kanban_offer with no config change.
+        from .tools_offers import register as _register_offer
+        _register_offer(ctx, _store_factory)
+    except Exception as exc:
+        _log.error("hq-connector: could not register kanban_offer: %s", type(exc).__name__)
+
+
+def _register_attribution(ctx) -> None:
+    """P0: ``on_session_start`` -> one ``session_org`` row (plan: hq-admin-console.md)."""
+    from .orgs import Attribution
+
+    if _state.get("attribution") is not None:
+        return
+    attribution = Attribution(_store_factory)
+    try:
+        attribution.register(ctx)
+    except Exception as exc:  # pragma: no cover - pinned Hermes has register_hook
+        _log.error("hq-connector: could not register session attribution: %s", type(exc).__name__)
+        return
+    _state["attribution"] = attribution
 
 
 def _ensure_method_guard() -> None:
@@ -122,6 +149,74 @@ def _register_hooks(ctx, provider) -> None:
         _log.error("hq-connector: could not register push hooks: %s", exc)
         return
     _state["hooks"] = hooks
+
+
+def _register_metering(ctx, provider) -> None:
+    """P2: the allowance wall — an ``llm_request`` middleware (degrade owner seats to the cheaper
+    model) and the ws-ticket gate (hard stop for staff seats, ``sockets.install_ticket_limiter``).
+
+    Observer hooks report; middleware is the only plugin seam that changes what actually happens,
+    so the model rewrite lives here rather than in a hook nobody can enforce.
+    """
+    from .metering import wall_from_settings
+    from .sockets import mark_metering_unavailable
+
+    try:
+        wall = wall_from_settings(provider.store)
+    except Exception as exc:
+        mark_metering_unavailable("wall_unavailable")
+        _log.error("hq-connector: could not build the metering wall: %s", type(exc).__name__)
+        return
+    _state["wall"] = wall
+    try:
+        ctx.register_middleware("llm_request", wall.request_model)
+    except Exception as exc:  # pragma: no cover - pinned Hermes has register_middleware
+        _log.error("hq-connector: could not register metering middleware: %s", type(exc).__name__)
+    try:
+        from .sockets import install_ticket_limiter
+        if install_ticket_limiter(wall):
+            _log.info("hq-connector: metering wall active (degrade model %s)", wall.degrade_model)
+        else:
+            # No ws_tickets module in this process: there is no ticket route to fail open, so
+            # nothing to refuse. (A real install failure raises and is marked below.)
+            _log.warning("hq-connector: ws-ticket module unavailable; the ticket wall is not active here")
+    except Exception as exc:  # pragma: no cover
+        mark_metering_unavailable("limiter_install_failed")
+        _log.error("hq-connector: could not install the ws-ticket wall: %s", type(exc).__name__)
+
+
+def get_wall(provider=None):
+    """The process's :class:`metering.Wall`; built from ``hq.usage`` on first use when absent.
+
+    ``register`` builds it up front; the lazy path is for a process that mounts the router without
+    going through ``register`` (and for tests).
+    """
+    wall = _state.get("wall")
+    if wall is not None:
+        return wall
+    if provider is None:
+        return None
+    from .metering import wall_from_settings
+    try:
+        wall = wall_from_settings(provider.store)
+    except Exception as exc:  # pragma: no cover - a broken config must not 500 /capabilities
+        _log.error("hq-connector: could not build the metering wall: %s", type(exc).__name__)
+        return None
+    _state["wall"] = wall
+    return wall
+
+
+def get_rollup():
+    """The dashboard process's nightly rollup job, started on first use (``None`` without a provider)."""
+    job = _state.get("rollup")
+    provider = _state.get("provider")
+    if job is None and provider is not None:
+        from .metering import NightlyRollup
+        job = NightlyRollup(provider.store)
+        _state["rollup"] = job
+    if job is not None:
+        job.ensure_started()
+    return job
 
 
 def _wake_sender() -> None:
@@ -234,6 +329,10 @@ def build_router():
         get_sender()
     except Exception as exc:  # never break the dashboard mount
         _log.error("hq-connector: push sender did not start: %s", type(exc).__name__)
+    try:
+        get_rollup()  # P2: the nightly usage rollup (also rolls a missed night on next start)
+    except Exception as exc:  # never break the dashboard mount
+        _log.error("hq-connector: nightly usage rollup did not start: %s", type(exc).__name__)
     return router
 
 

@@ -256,17 +256,20 @@ def test_acp3_every_activation_statement_sets_owner_from_one_helper():
     tree = ast.parse(src)
     writes = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
               and "SET status = 'active'" in n.value]
-    # confirm_device approve (D9) and confirm_by_owner approve (D11 C-V2): both set the owner in
-    # the same statement, from the one helper.
-    assert len(writes) == 2, [w.value for w in writes]
+    # confirm_device approve (D9), confirm_by_owner approve (D11 C-V2) and activate_due_recovery
+    # (AC-104): all three set the owner in the same statement, from the one helper.
+    assert len(writes) == 3, [w.value for w in writes]
     for write in writes:
         assert "owner_id = ?" in write.value, write.value
     inserts = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
                and n.value.startswith("INSERT INTO devices")]
-    # redeem: status is a parameter there, owner_id travels with it; C-V2 pair_visa: always 'pending'.
+    # redeem: status is a parameter there, owner_id travels with it; C-V2 pair_visa: status is a
+    # parameter too (PO-1 auto-adopts the first owner active, every other phone pending).
     assert len(inserts) == 2
-    assert all("owner_id" in sql or "'pending'" in sql for sql in inserts), inserts
-    assert src.count("_owner_for_activation(conn,") == 3  # redeem insert + both approval statements
+    assert all("owner_id" in sql for sql in inserts), inserts
+    # redeem insert + both approval statements + the C-V2 Visa insert (PO-1 first-owner auto-adopt)
+    # + activate_due_recovery (AC-104 owner recovery).
+    assert src.count("_owner_for_activation(conn,") == 5
     assert "owner_id = _owner_for_activation(conn, row) if status == \"active\" else \"\"" in src
     for fn in ("create_pairing", "redeem", "confirm_device"):
         node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == fn)

@@ -1,0 +1,15 @@
+item_id,name,category,unit,on_hand,par_level,use_per_week,reorder_qty,last_bought
+IT01,"Milk, long-life 1L",dairy,carton,0,4,4.0,6,2026-10-19
+IT02,"Bread, brown loaf",bakery,loaf,0,3,5.0,4,2026-10-23
+IT03,Maize meal 10kg,staples,bag,2,1,0.5,1,2026-10-23
+IT04,Cooking oil 2L,staples,bottle,0,1,0.5,2,2026-10-14
+IT05,Rice 5kg,staples,bag,2,1,0.3,1,2026-10-19
+IT06,Sugar 2kg,staples,bag,0,1,0.5,2,2026-10-17
+IT07,"Tea bags, 100",staples,box,2,1,0.25,2,2026-10-17
+IT08,Washing powder 2kg,household,box,0,1,0.5,2,2026-10-14
+IT09,Dish soap 750ml,household,bottle,1,1,0.4,2,2026-10-19
+IT10,"Toilet paper, 12 rolls",household,pack,0,1,0.5,2,2026-10-21
+IT11,Cooking gas refill 5kg,household,refill,0,1,0.5,1,2026-10-21
+IT12,"Eggs, tray of 30",dairy,tray,1,2,1.0,2,2026-10-19
+IT13,"Chicken, frozen 2kg",meat,pack,0,1,1.0,1,2026-10-17
+IT14,"Bar soap, pack of 4",household,pack,2,1,0.25,2,2026-10-23

@@ -268,9 +268,11 @@ POST /api/plugins/hq/pair/visa
                                                        3. burn c; it must have been minted for jkt(T)
                                                        4. C-V1 rules on both Visa tokens; ID token nonce ==
                                                           H(c, jkt(T)), auth_time <= 5 min; burn both jtis
-                                                       5. device PENDING with role from scope
-                                                 <---  201 {device_id, status:"pending", role, approver,
-                                                            pending_until}
+                                                       5. first owner of an attested tenant: device
+                                                          ACTIVE now; everyone else PENDING with role
+                                                          from scope (SR-43 / PO-1)
+                                                 <---  201 {device_id, status:"active"|"pending", role,
+                                                            approver, pending_until, first_owner}
 poll GET capabilities (401 while pending, as section 5)
 ```
 
@@ -304,25 +306,32 @@ Both paths are connector token routes (`register_token_route`), like `/pair/rede
 
 | Status | Body | Meaning / app copy (spec v1.1 Flow 2) |
 |---|---|---|
-| 201 | `{device_id, status:"pending", role, approver:"ops"\|"owner", pending_until, ...}` | show the fingerprint and wait |
+| 201 | `{device_id, status:"active"\|"pending", role, approver:"owner"\|"ops"\|"recovery", pending_until, first_owner, ...}` | `status:"active"` + `first_owner:true`: the first owner phone; the app goes straight to the done screen. `status:"pending"`: show the fingerprint and wait (for an owner phone, for ops on a tenant with no MFA attestation, or 72 h for a recovery, 10.11). `approver` and a numeric `pending_until` are always present, including on an active first-owner row (a shipped app refuses a 201 without them) |
 | 401 | `{"error":"visa_token","reason":<code>}` | a Visa token rule failed. Codes: `aud_generic_org_token` (F-2), `org_missing` (F-3), `org`, `aud`, `client_id`, `iss`, `time`, `lifetime`, `scope`, `signature`, `nonce`, `auth_stale` (re-run sign-in with `prompt=login` once), `sub_mismatch`, `replay`, `kid_unknown` ("Couldn't check your sign-in. Muchiround has been told."; also logged as the ops alert `visa_jwks_unknown_kid`), `ath` |
 | 401 | `{"error":"challenge_key_mismatch"}` | the challenge was minted for another key (it is burned now) |
 | 401 | `Unauthorized` | the pair JWS itself failed (shape, signature, aud, lifetime, stage, replayed jti) |
 | 404 | `{"error":"visa_disabled"}` | `hq.visa` is off or broken on this tenant ("needs an update") |
 | 409 | `{"error":"owner_not_enrolled"}` | staff/viewer before the tenant has an active owner phone |
-| 409 | `{"error":"owner_recovery_unsupported"}` | an owner phone when the tenant HAD an owner device but none is active: the 72 h recovery (AC-104) is not in this version; ops use break-glass CLI pairing |
+| 409 | `{"error":"last_owner_device"}` | (revoke) the last active owner phone of a business cannot unpair itself (AC-104) |
 | 409 | `{"error":"key_already_registered"}` | a key is already a device's transport or approval key |
 | 410 | `{"error":"challenge_unavailable"}` | unknown, used or expired challenge: start again |
 | 429 | `{"error":"too_many_pending"}` / `rate_limited` | at most 3 pending Visa requests per tenant (SR-42); 60 challenges/min, 60 registrations/min per process, 10/min per Visa `sub` |
 
-### 10.4 Who confirms a pending Visa device (SR-41, Q-3a)
+### 10.4 Who confirms a device (SR-41, SR-43 / PO-1)
 
 | New device | `approver` | Window | How |
 |---|---|---|---|
-| Owner phone, tenant has no active owner phone (and never had one) | `ops` | **30 min** | `hermes hq devices confirm <id>` (or the operator dashboard) after ops read the 16-char code back with the owner by voice. `hermes hq devices` shows `visa:owner (waits for ops)`. Refused once any owner phone is active. |
+| Owner phone, tenant has no active owner phone (and never had one) | `ops` | **30 min** | `hermes hq devices confirm <id>` (or the operator dashboard) at a terminal — break-glass only: nothing calls the phone, pages anyone or reads the code back. `hermes hq devices` shows `visa:owner (waits for ops)`, and a lapsed request shows `expired (window closed)`. Refused once any owner phone is active. |
+| **First owner phone** of a tenant whose org MFA is attested (`hq.visa.first_owner_auto_adopt: true` **and** `hq.visa.first_owner_mfa_attested_at`, the date `provision.py mfa verify` last exited 0) | n/a — created **active** in the same request | n/a | Nothing to do: `201 {status:"active", first_owner:true, approved_by:"visa:first-owner"}`. No pending row, no pending screen, no app release needed. Refused for any business that has ever had a confirmed owner device (`409 owner_recovery_unsupported`, and never auto-adopt again). |
+| **First owner phone** of a tenant with no attestation (flag absent or false, note missing, unparsable or older than 45 days) | `ops` | 30 min | The fallback, unchanged: `hermes hq devices confirm <id>` (or the operator dashboard). `hermes hq devices` shows `visa:owner (waits for ops)` and the `approved_by` column shows `cli`. **Where the attestation is on, the CLI refuses this confirmation** ("this phone activates itself") — a CLI confirm would be a bypass of the anchor. |
 | Owner's next phone, staff, viewer (Kuda's seat, the Muchiround Support seat: viewers like any other) | `owner` | **10 min** | `confirm-by-owner` from an active owner phone (10.5). Ops **cannot** confirm these (`hermes hq devices confirm` exits 1: "must be approved from an owner phone"). |
+| Owner phone of a business that HAD an owner phone and has none active (a lost or wiped phone) | `recovery` | **72 h** | nobody (AC-104, 10.11): the phone activates itself on its first request after the deadline. Ops is told at T0 and at activation, can `--deny` it, and cannot approve it early. |
 
-A confirmation after the window is a deny (the device is revoked). Deny is always allowed to ops.
+A confirmation after the window is a deny (the device is revoked with `revoke_reason` =
+`approval_expired`, not `confirmation_denied`). Deny is always allowed to ops.
+The 30-minute ops window is no longer on the self-serve path: it is the break-glass/fallback window
+(`OPS_CONFIRM_WINDOW_S`), kept for tenants without an MFA attestation and for app/connector version
+skew. Every other window above is 10 min.
 The role comes only from the tenant token's scope: `hq:approve hq:chat hq:read` = owner,
 `hq:chat hq:read` = staff, `hq:read` = viewer, anything else refused.
 
@@ -405,8 +414,9 @@ the build-time sed + cap pre-check applied and a mock upstream: 194 passed, 0 fa
 ### 10.9 Not in this slice
 
 The daily membership re-check (`POST devices/me/visa`, L3), the local `sub` deny list (L1),
-recovery with the 72 h delay (AC-104), break-glass gating of `hermes hq pair` on Visa-linked tenants
+break-glass gating of `hermes hq pair` on Visa-linked tenants
 (AC-100), the 5-denials lock (SR-42), and the "link a CLI-paired device to Visa" step (AC-101).
+Owner recovery (AC-104) and the last-owner unpair guard ARE in this slice — section 10.11.
 
 ## 11. App side of Visa sign-in (HQ D11, slice A-V1)
 
@@ -444,3 +454,62 @@ AC-86, AC-1 (amended); spike section 1; Security SR-20, SR-38, SR-50. Runbook: `
   id and `sub`, rotated on every use, never sent to a tenant, never logged. "Sign out of Visa" wipes
   it first, then revokes it at Visa (best effort).
 
+
+---
+
+## 12. Linking an already-paired phone to Visa (SR-43, second half)
+
+The pilot path is: pair the phone by QR/CLI (section 2), *then* sign in to Muchiround Visa on that
+same phone. Before this step existed, a phone that was already trusted was told there was no phone
+of hers left: `register` for an owner seat on a business that **had** an owner device answers
+`409 owner_recovery_unsupported`, which is correct for a *new* phone (recovery, AC-104) and wrong
+for this one.
+
+### 12.1 Flow
+
+1. `POST pair/visa/challenge`, stage `challenge`, signed by the device's **registered transport
+   key** (the same key that signs its device tokens). Unchanged route, unchanged challenge table.
+2. The phone generates no keys: it re-exports the public halves of `hq.t.<backendId>` (transport)
+   and `hq.a.<backendId>` (Class 3 approval). The approval key signs a link consent digest with a
+   BiometricPrompt — client-side gate only, not sent, exactly like the pairing consent.
+3. Visa sign-in with `nonce = registrationNonce(challenge, jkt)` and `resource = <tenant origin>`;
+   the tenant token comes from the refresh grant as in section 10.1.
+4. `POST pair/visa`, stage **`link`**, signed by the transport key:
+   `{stage:"link", jwk, approval_jwk, name, nonce, ath}` — `ath = b64url(SHA-256(visa_token))`, the
+   same binding as `register`. Body: `{visa_token, id_token}`. **No device bearer**: the signing
+   key IS the device, and the connector resolves the row from it.
+5. `201`:
+   - `{applied:true, role, link_role, approver:""}` — an **owner** seat is attached at once. The
+     same row gains `visa_sub`, `visa_org`, `role`, `approval_x/y`, `visa_email` (masked),
+     `visa_name`, `approved_by='self'`. No new device, no new key, the CLI pairing is untouched,
+     and the phone is now the root of the owner approval chain (SR-41).
+   - `{applied:false, approver:"owner", pending_until}` — a **staff/viewer** seat is a grant from
+     the owner's phone, so it is held in the `link_*` columns for 10 minutes and completed by
+     `POST devices/{id}/confirm-by-owner` (section 10.5, same message and signature). The device
+     keeps its current role while it waits. Deny, or a lapse, clears the link and leaves the device
+     exactly as it was.
+
+### 12.2 Results
+
+| Status | Body | Meaning |
+|---|---|---|
+| 201 | `applied:true` | identity live on this phone now |
+| 201 | `applied:false` | waiting for the owner's phone (10 min) |
+| 401 | `Unauthorized` | bad/mis-staged proof, replayed `jti`, wrong `aud`, expired |
+| 401 | `{"error":"visa_token","reason":…}` | the Visa tokens did not verify (as 10.3) |
+| 404 | `{"error":"unknown_device"}` | the signing key is on no device row: pair first |
+| 409 | `{"error":"device_not_active"}` | the row is pending or revoked |
+| 409 | `{"error":"device_already_linked"}` | it already carries a different Visa identity |
+| 409 | `{"error":"key_already_registered"}` | the approval key belongs to another device |
+| 429 | `{"error":"too_many_pending"}` | SR-42 cap (pending registrations + pending links) |
+
+### 12.3 Audit and edge
+
+One `visa_link_acquired` line per attempt: `outcome`, `device_id`, `role`, `sub`, `org`,
+`client_id`, `auth_time`, `approver` (`self` or `owner`) and `reason` on rejects — never an email,
+a name or a token. `hermes hq devices` shows a linked phone as `visa:<role>` and a waiting link as
+`cli (link to visa:<role> waits for an owner phone)`.
+
+The edge needs no new row: this is `POST /api/plugins/hq/pair/visa` (allowlist v1.8, section 2i)
+with the same bearer shape, payload cap and 24 KB body cap. Recovery is unchanged: a **new** phone
+on a business that had an owner device still gets `409 owner_recovery_unsupported`.

@@ -1,0 +1,9 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# HQ managed-tenant boot hook (deploy/tenant). Runs as container-root after Hermes's own
+# 01-hermes-setup and 02-reconcile-profiles, before any service starts. It refuses an unsafe
+# environment (exit 1) and re-applies the managed config and the baked connector on every start.
+# With S6_BEHAVIOUR_IF_STAGE2_FAILS=2 (set by the compose template) a failure here STOPS the
+# container instead of starting the agent half-configured (addendum 2, section 2.4).
+set -eu
+exec /opt/hermes/.venv/bin/python /opt/hq/tenant/hq_tenant.py boot

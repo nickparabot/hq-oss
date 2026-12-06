@@ -20,18 +20,23 @@ from typing import Iterator, Optional
 from .constants import (
     CONFIRM_WINDOW_S, CROCKFORD, HQ_OWNER_OPERATOR, JTI_RETENTION_MIN_S, OPS_CONFIRM_WINDOW_S,
     OWNER_APPROVAL_WINDOW_S, PAIR_MAX_FAILURES, PAIRING_ID_CHARS, PAIRING_SECRET_BYTES, PAIRING_TTL_S,
-    SHORT_CODE_CHARS, VISA_CHALLENGE_BYTES, VISA_CHALLENGE_TTL_S, VISA_OPEN_CHALLENGES_MAX,
-    VISA_PENDING_MAX)
+    RECOVERY_DELAY_S, SHORT_CODE_CHARS, VISA_CHALLENGE_BYTES, VISA_CHALLENGE_TTL_S,
+    VISA_OPEN_CHALLENGES_MAX, VISA_PENDING_MAX)
 from .jws import DeviceKey, b64url_encode
 from .briefs import SCHEMA as BRIEF_SCHEMA
 from .media_schema import SCHEMA as MEDIA_SCHEMA
+from .metering import SCHEMA as METERING_SCHEMA
 from .media_schema import migrate as migrate_media
 from .projects_schema import SCHEMA as PROJECTS_SCHEMA
 from .schema import SCHEMA as PUSH_SCHEMA
+from .orgs_schema import SCHEMA as ORGS_SCHEMA
+from .orgs_schema import migrate as migrate_orgs
 from .schema import migrate_push_ref_type as migrate_push_ref_type
 from .questions_schema import SCHEMA as QUESTIONS_SCHEMA
 from .questions_schema import migrate as migrate_questions
 from .questions_schema import migrate_state_check as migrate_questions_state
+from .offers_schema import SCHEMA as OFFERS_SCHEMA
+from .offers_schema import migrate as migrate_offers
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -90,7 +95,7 @@ CREATE TABLE IF NOT EXISTS visa_challenges (
     used_at     INTEGER
 );
 CREATE INDEX IF NOT EXISTS visa_challenges_expires ON visa_challenges (expires_at);
-""" + PUSH_SCHEMA + BRIEF_SCHEMA + MEDIA_SCHEMA + PROJECTS_SCHEMA + QUESTIONS_SCHEMA  # C2 push; A8 briefs; M1 media; D9 projects; 1a questions; D11 C-V2 challenges
+""" + PUSH_SCHEMA + BRIEF_SCHEMA + MEDIA_SCHEMA + PROJECTS_SCHEMA + QUESTIONS_SCHEMA + METERING_SCHEMA + ORGS_SCHEMA + OFFERS_SCHEMA  # C2 push; A8 briefs; M1 media; D9 projects; 1a questions; D11 C-V2 challenges; P2 metering; P0 attribution spine; offers
 
 _LAST_SEEN_WRITE_INTERVAL_S = 30
 
@@ -108,6 +113,17 @@ _DEVICE_COLUMNS_V2 = (
     ("visa_email", "TEXT NOT NULL DEFAULT ''"),
     ("visa_name", "TEXT NOT NULL DEFAULT ''"),
     ("approved_by", "TEXT NOT NULL DEFAULT ''"),
+    # SR-43 link step: the Visa identity a CLI-paired device asked to carry (applied when the seat
+    # is owner; held here until an owner phone approves when it is staff/viewer).
+    ("link_visa_sub", "TEXT NOT NULL DEFAULT ''"),
+    ("link_visa_org", "TEXT NOT NULL DEFAULT ''"),
+    ("link_role", "TEXT NOT NULL DEFAULT ''"),
+    ("link_email", "TEXT NOT NULL DEFAULT ''"),
+    ("link_name", "TEXT NOT NULL DEFAULT ''"),
+    ("link_approval_x", "TEXT NOT NULL DEFAULT ''"),
+    ("link_approval_y", "TEXT NOT NULL DEFAULT ''"),
+    ("link_challenge", "TEXT NOT NULL DEFAULT ''"),
+    ("link_until", "INTEGER"),
 )
 
 
@@ -152,12 +168,23 @@ class Device:
     visa_org: str = ""
     membership_checked_at: Optional[int] = None
     approval_key: Optional[DeviceKey] = None  # the phone's Class 3 approval key (SR-41 approver)
-    approver: str = ""  # who must confirm while pending: "ops" | "owner" | "" (CLI pairing)
+    approver: str = ""  # who must confirm while pending: "ops" | "owner" | "recovery" | "" (CLI)
     pending_until: Optional[int] = None
     approval_challenge: str = ""
     visa_email: str = ""  # MASKED verified email from the ID token (a…@domain), owner approval card
     visa_name: str = ""
     approved_by: str = ""
+    # SR-43 (link step): a CLI/QR-paired device asking to carry a Visa identity on the SAME row.
+    # An owner seat applies at once; staff/viewer waits for an owner phone (SR-41) and lives here
+    # until it does, so the device keeps working as a plain CLI device in the meantime.
+    link_visa_sub: str = ""
+    link_visa_org: str = ""
+    link_role: str = ""
+    link_email: str = ""
+    link_name: str = ""
+    link_approval_key: Optional[DeviceKey] = None
+    link_challenge: str = ""
+    link_until: Optional[int] = None
 
     @property
     def user_id(self) -> str:
@@ -168,22 +195,62 @@ class Device:
     def via_visa(self) -> bool:
         return bool(self.visa_sub)
 
+    @property
+    def is_recovery(self) -> bool:
+        """AC-104: an owner phone waiting out the 72 h because the tenant has no active owner phone."""
+        return self.status == "pending" and self.approver == "recovery"
+
+    @property
+    def link_pending(self) -> bool:
+        """A staff/viewer link waiting for an owner phone's approval (SR-41)."""
+        return bool(self.status == "active" and self.link_visa_sub and self.link_challenge)
+
+    def link_deadline(self) -> Optional[int]:
+        return self.link_until
+
+    @property
+    def first_owner_adopted(self) -> bool:
+        """SR-43 / PO-1: this is the first owner phone, activated from the org-bound Visa token."""
+        return self.status == "active" and self.approved_by == "visa:first-owner"
+
     def confirm_deadline(self) -> int:
         return self.pending_until if self.pending_until is not None else self.created_at + CONFIRM_WINDOW_S
 
     def public_dict(self) -> dict:
         from .jws import short_fingerprint
-        return {
+        out = {
             "id": self.id, "label": self.label, "status": self.status, "profile": self.profile,
             "created_at": self.created_at, "confirmed_at": self.confirmed_at,
             "last_seen": self.last_seen, "revoked_at": self.revoked_at,
             "key_fingerprint": short_fingerprint(self.key.thumbprint),
             "auth": "visa" if self.via_visa else "cli", "role": self.role or None,
+            # AC-104: a pending Visa phone says who it waits for and until when (the app's
+            # countdown, and `hermes hq devices` for ops).
+            "approver": self.approver or None, "pending_until": self.pending_until,
+            # C-d: an auditor must be able to tell an auto-adopted owner phone from a CLI-confirmed one.
+            "approved_by": self.approved_by or None,
+            # SR-39: the masked form only ('a…@example.com') — what the tenant may keep.
+            "visa_email": self.visa_email or None,
         }
+        if self.link_pending:
+            out["link"] = {"role": self.link_role, "visa_org": self.link_visa_org,
+                           "email": self.link_email or None, "approver": "owner",
+                           "expires_at": self.link_until}
+        return out
 
     def join_request(self) -> Optional[dict]:
         """What an approving owner device needs (SR-41/SR-42): identity from the connector-verified
-        ID token, never from the requester's QR, and the exact values its approval key signs."""
+        ID token, never from the requester's QR, and the exact values its approval key signs.
+
+        Also served for an ACTIVE CLI device with a pending staff/viewer link (SR-43 link step):
+        approving it grants a seat on a phone that is already paired, so it is the same signature
+        over the same five connector-owned values.
+        """
+        if self.link_pending:
+            return {"approver": "owner", "role": self.link_role, "visa_sub": self.link_visa_sub,
+                    "jkt": self.key.thumbprint, "challenge": self.link_challenge or None,
+                    "expires_at": self.link_until, "name": self.link_name or None,
+                    "email": self.link_email or None, "link": True}
         if self.status != "pending" or not self.via_visa:
             return None
         return {"approver": self.approver, "role": self.role, "visa_sub": self.visa_sub,
@@ -253,6 +320,20 @@ def _active_owner_exists(conn: sqlite3.Connection, visa_org: str) -> bool:
         (visa_org,)).fetchone() is not None
 
 
+def _is_last_active_owner(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """True when ``row`` is an ACTIVE owner phone that is the only one its organization has.
+
+    CLI-paired devices have ``role = ''`` and no organization, so they are never guarded. An
+    owner phone whose organization still has another active owner phone may leave freely.
+    """
+    if row["status"] != "active" or row["role"] != "owner" or not row["visa_org"]:
+        return False
+    other = conn.execute(
+        "SELECT 1 FROM devices WHERE id != ? AND status = 'active' AND role = 'owner' AND visa_org = ?"
+        " AND approval_x != ''", (row["id"], row["visa_org"])).fetchone()
+    return other is None
+
+
 def _challenge_id(challenge: bytes) -> str:
     return b64url_encode(hashlib.sha256(b"hq-visa-challenge-id:v1" + challenge).digest())
 
@@ -273,7 +354,11 @@ def _row_device(row: sqlite3.Row) -> Device:
         approval_key=DeviceKey(x=row["approval_x"], y=row["approval_y"]) if row["approval_x"] else None,
         approver=row["approver"], pending_until=row["pending_until"],
         approval_challenge=row["approval_challenge"], visa_email=row["visa_email"],
-        visa_name=row["visa_name"], approved_by=row["approved_by"])
+        visa_name=row["visa_name"], approved_by=row["approved_by"],
+        link_visa_sub=row["link_visa_sub"], link_visa_org=row["link_visa_org"],
+        link_role=row["link_role"], link_email=row["link_email"], link_name=row["link_name"],
+        link_approval_key=DeviceKey(x=row["link_approval_x"], y=row["link_approval_y"]) if row["link_approval_x"] else None,
+        link_challenge=row["link_challenge"], link_until=row["link_until"])
 
 
 def _owner_for_activation(conn: sqlite3.Connection, pairing: Optional[sqlite3.Row]) -> str:
@@ -327,11 +412,13 @@ class Store:
                 conn.executescript(_SCHEMA)
                 migrate_media(conn)
                 migrate_questions(conn)
+                migrate_orgs(conn)
                 migrate_questions_state(conn, backup_dir=self.path.parent.parent / "hq-migrations")
                 # C-6: add 'room' to the push_events ref_type CHECK. A fresh database is created
                 # with it already; an older one is rebuilt, with its pre-migration copy taken
                 # outside the state directory (a snapshot never lives beside its source).
                 migrate_push_ref_type(conn, backup_dir=self.path.parent.parent / "hq-migrations")
+                migrate_offers(conn)
                 have = {r[1] for r in conn.execute("PRAGMA table_info(devices)").fetchall()}
                 for name, decl in _DEVICE_COLUMNS_V2:
                     if name not in have:
@@ -526,15 +613,24 @@ class Store:
             raise RedeemError("bad_mac", 401)
         raise AssertionError("unreachable")  # pragma: no cover
 
-    def confirm_device(self, device_id: str, *, approve: bool, by: str, now: Optional[int] = None) -> Device:
+    def confirm_device(self, device_id: str, *, approve: bool, by: str, auto_adopt_enabled: bool = False,
+                       now: Optional[int] = None) -> Device:
         """Issuing-surface confirmation (B.2.3 step 4; ``hermes hq devices confirm`` and the
         operator dashboard). Deny revokes the pending device.
 
         Visa devices (C-V2, SR-41/SR-43): ops may confirm only a device whose approver is ``ops``
         (an owner phone while the tenant has no active owner phone), and only while that is still
         true. Every other Visa device needs an owner device's signed approval (``confirm_by_owner``).
-        Deny is always allowed."""
+        Deny is always allowed.
+
+        AC-SR-5 (Anton's verdict): where first-owner auto-adopt is **on** for this tenant, ops may not
+        confirm a first-owner Visa device at all — that phone activates itself, and a CLI confirmation
+        would be a bypass of the org-MFA anchor. The ops path stays only for tenants where the
+        attestation is absent, false or stale (verdict §7)."""
         now = int(time.time()) if now is None else now
+        # AC-104: a recovery whose 72 h are up is already the owner. Activate it instead of
+        # letting the deadline logic below deny it just because nobody polled yet.
+        self.activate_due_recovery(now=now, device_id=device_id)
         with self._conn(write=True) as conn:
             row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
             if row is None:
@@ -542,9 +638,18 @@ class Store:
             if row["status"] != "pending":
                 raise ValueError(f"device is {row['status']}, not pending")
             device = _row_device(row)
-            if device.confirm_deadline() <= now:
+            # AC-FO-11/12: a lapsed window is an expiry, not a denial — say so in the audit trail.
+            expired = device.confirm_deadline() <= now
+            if expired:
                 approve = False
             if approve and device.via_visa:
+                if device.approver == "recovery":
+                    until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(device.confirm_deadline()))
+                    raise ValueError(f"this is an owner recovery (AC-104): it becomes the owner phone by "
+                                     f"itself at {until}; use --deny to stop it")
+                if auto_adopt_enabled and device.approver == "ops" and not _active_owner_exists(conn, device.visa_org):
+                    raise ValueError("this phone activates itself from Muchiround Visa; if it did not, the "
+                                     "org's MFA attestation is missing (hq.visa.first_owner_mfa_attested_at)")
                 if device.approver != "ops":
                     raise ValueError("this phone must be approved from an owner phone in HQ (SR-41); "
                                      "ops cannot confirm it")
@@ -559,7 +664,8 @@ class Store:
                     (now, _owner_for_activation(conn, pairing), by[:128], device_id))
                 _security_event(conn, "device_paired", device_id, now)
             else:
-                self._revoke_locked(conn, device_id, by=by, reason="confirmation_denied", now=now)
+                self._revoke_locked(conn, device_id, by=by, now=now,
+                                    reason="approval_expired" if expired else "confirmation_denied")
             return _row_device(conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone())
 
     # ---- Visa pairing (HQ D11 C-V2; pairing.md section 10) ---------------------------------
@@ -596,16 +702,27 @@ class Store:
 
     def register_visa_device(
         self, *, key: DeviceKey, approval_key: DeviceKey, name: str, role: str, visa_sub: str, visa_org: str,
-        email: Optional[str], visa_name: Optional[str], now: Optional[int] = None,
+        email: Optional[str], visa_name: Optional[str], first_owner_auto_adopt: bool = False,
+        now: Optional[int] = None,
     ) -> Device:
-        """Create a PENDING device from a verified Visa registration (SR-41, Q-3a).
+        """Create a device from a verified Visa registration (SR-38, SR-41, SR-43).
 
-        * owner, and the tenant has no active owner device: approver ``ops`` (first owner phone),
-          30 min window, confirmed with ``hermes hq devices confirm`` after a voice check;
+        * owner, the tenant never had an owner device, **and** the tenant's org MFA is attested
+          (``hq.visa.first_owner_auto_adopt`` + a recorded ``mfa verify`` note): the device is
+          created **ACTIVE** in this one transaction — PO-1, ``approved_by='visa:first-owner'``, its
+          ``owner_id`` set in the same statement (R-1), and the registered ``device_paired`` event;
+        * owner, the tenant never had an owner device, but no attestation: approver ``ops``, 30 min
+          window, break-glass ``hermes hq devices confirm`` (Anton's verdict §7 fallback, unchanged);
         * owner when an owner device is active, staff, viewer (the Support seat included):
-          approver ``owner``, 10 min window, confirmed by ``confirm_by_owner``.
-        An owner phone on a tenant that HAD an owner device but has none active is a recovery
-        (72 h delay, AC-104), which this version refuses rather than half-implements."""
+          approver ``owner``, 10 min window, confirmed by ``confirm_by_owner``;
+        * owner on a tenant that HAD an owner device but has none active: approver ``recovery``
+          (AC-104), active by itself after ``RECOVERY_DELAY_S`` (72 h) with no human step. Any
+          earlier open recovery for the same organization is superseded, so the clock restarts:
+          re-registering can only delay an activation, never hurry one.
+
+        The ``had_owner`` predicate includes revoked rows on purpose: revoking the last owner phone
+        must never reopen the bootstrap door (verdict P3/C-b).
+        """
         now = int(time.time()) if now is None else now
         if role not in ("owner", "staff", "viewer"):
             raise RedeemError("role", 403)
@@ -623,13 +740,26 @@ class Store:
             if pending >= VISA_PENDING_MAX:
                 raise RedeemError("too_many_pending", 429)
             owner_active = _active_owner_exists(conn, visa_org)
+            first_owner = False
             if role == "owner" and not owner_active:
                 had_owner = conn.execute(
                     "SELECT 1 FROM devices WHERE role = 'owner' AND visa_org = ? AND confirmed_at IS NOT NULL",
                     (visa_org,)).fetchone()
                 if had_owner:
-                    raise RedeemError("owner_recovery_unsupported", 409)
-                approver, window, challenge = "ops", OPS_CONFIRM_WINDOW_S, ""
+                    # AC-104: recovery. Supersede any recovery already ticking for this business.
+                    # Through _revoke_locked, like every other revoke, so the superseded phone
+                    # loses its push registration and media in the same transaction.
+                    for stale in conn.execute(
+                            "SELECT id FROM devices WHERE status = 'pending' AND approver = 'recovery'"
+                            " AND visa_org = ?", (visa_org,)).fetchall():
+                        self._revoke_locked(conn, stale["id"], by="recovery",
+                                            reason="recovery_superseded", now=now)
+                    approver, window, challenge = "recovery", RECOVERY_DELAY_S, ""
+                elif first_owner_auto_adopt is True:  # PO-1: attested org MFA -> adopt in one call
+                    first_owner = True
+                    approver, window, challenge = "owner", OWNER_APPROVAL_WINDOW_S, ""
+                else:  # verdict 7: no attestation (absent, false, unparsable or stale) = ops, unchanged
+                    approver, window, challenge = "ops", OPS_CONFIRM_WINDOW_S, ""
             elif not owner_active:
                 raise RedeemError("owner_not_enrolled", 409)
             else:
@@ -638,14 +768,94 @@ class Store:
             from .names import is_valid_name
             shown = visa_name if isinstance(visa_name, str) and is_valid_name(visa_name) else ""
             device_id = "d_" + secrets.token_urlsafe(9)
+            # R-1: an active row carries its owner and its confirmer in the same statement as status.
+            # ``pending_until`` stays a number on an active row (the shipped app requires it in the
+            # 201) and nothing may read it as an expiry once the row is active.
+            status = "active" if first_owner else "pending"
             conn.execute(
                 "INSERT INTO devices (id, label, reported_name, profile, jwk_x, jwk_y, thumbprint, status,"
-                " pairing_id, created_at, role, visa_sub, visa_org, membership_checked_at, approval_x,"
-                " approval_y, approver, pending_until, approval_challenge, visa_email, visa_name)"
-                " VALUES (?,?,?,'',?,?,?,'pending','',?,?,?,?,?,?,?,?,?,?,?,?)",
-                (device_id, name, name, key.x, key.y, thumb, now, role, visa_sub, visa_org, now,
-                 approval_key.x, approval_key.y, approver, now + window, challenge, mask_email(email), shown))
+                " pairing_id, created_at, confirmed_at, owner_id, approved_by, role, visa_sub, visa_org,"
+                " membership_checked_at, approval_x, approval_y, approver, pending_until,"
+                " approval_challenge, visa_email, visa_name)"
+                " VALUES (?,?,?,'',?,?,?,?,'',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (device_id, name, name, key.x, key.y, thumb, status, now,
+                 now if first_owner else None, _owner_for_activation(conn, None) if first_owner
+                 else "", "visa:first-owner" if first_owner else "",
+                 role, visa_sub, visa_org, now, approval_key.x, approval_key.y, approver, now + window,
+                 challenge, mask_email(email), shown))
+            if first_owner:  # C-c: the atomic record, in the same transaction as the insert
+                _security_event(conn, "device_paired", device_id, now)
             return _row_device(conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone())
+
+    def link_visa_device(
+        self, *, key: DeviceKey, approval_key: DeviceKey, role: str, visa_sub: str, visa_org: str,
+        email: Optional[str], visa_name: Optional[str], now: Optional[int] = None,
+    ) -> tuple[Device, bool]:
+        """SR-43 (second half): attach a Visa identity to an ALREADY ACTIVE device paired by QR/CLI.
+
+        ``key`` is the device's own registered transport key, so the caller has already proved it
+        holds the private half of the key the connector trusts: this is an attestation of the
+        phone's own Visa identity, not a request for access, and needs no second party.
+
+        * owner seat: applied at once on the existing row — no new device, no new key, no revocation
+          of the CLI pairing. The phone becomes the root of the owner approval chain (SR-41);
+        * staff/viewer seat: a privilege grant from the owner's phone, so the identity is recorded
+          PENDING (10 min) in the ``link_*`` columns and ``confirm_by_owner`` completes it. Until
+          then the row stays exactly what it was: an active CLI device.
+
+        Raises ``RedeemError``; the codes are safe to return to the client.
+        """
+        now = int(time.time()) if now is None else now
+        if role not in ("owner", "staff", "viewer"):
+            raise RedeemError("role", 403)
+        if key.thumbprint == approval_key.thumbprint:
+            raise RedeemError("approval_key_reused", 400)
+        with self._conn(write=True) as conn:
+            row = conn.execute("SELECT * FROM devices WHERE thumbprint = ?", (key.thumbprint,)).fetchone()
+            if row is None:
+                # Never paired on this tenant: pair the phone first (`/pair/redeem` / `/pair/visa`).
+                raise RedeemError("unknown_device", 404)
+            device = _row_device(row)
+            if device.status != "active":
+                raise RedeemError("device_not_active", 409)
+            if device.via_visa:
+                if device.visa_sub == visa_sub and device.visa_org == visa_org:
+                    return device, True  # idempotent: already carries this identity
+                raise RedeemError("device_already_linked", 409)
+            if conn.execute(
+                    "SELECT 1 FROM devices WHERE id != ? AND ((jwk_x = ? AND jwk_y = ?) OR (approval_x = ? AND"
+                    " approval_y = ?) OR (link_approval_x = ? AND link_approval_y = ?))",
+                    (device.id, approval_key.x, approval_key.y, approval_key.x, approval_key.y,
+                     approval_key.x, approval_key.y)).fetchone():
+                raise RedeemError("key_already_registered", 409)
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM devices WHERE ((status = 'pending' AND visa_sub != '' AND pending_until > ?)"
+                " OR (link_visa_sub != '' AND link_challenge != '' AND link_until > ?))",
+                (now, now)).fetchone()[0]
+            if pending >= VISA_PENDING_MAX:
+                raise RedeemError("too_many_pending", 429)
+            from .names import is_valid_name
+            shown = visa_name if isinstance(visa_name, str) and is_valid_name(visa_name) else ""
+            masked = mask_email(email)
+            cleared = ("link_visa_sub = '', link_visa_org = '', link_role = '', link_email = '',"
+                       " link_name = '', link_approval_x = '', link_approval_y = '', link_challenge = '',"
+                       " link_until = NULL")
+            if role == "owner":
+                conn.execute(  # R-1 slot: nothing about status/owner_id changes, the row stays active
+                    "UPDATE devices SET role = 'owner', visa_sub = ?, visa_org = ?, membership_checked_at = ?,"
+                    " approval_x = ?, approval_y = ?, visa_email = ?, visa_name = ?, approved_by = 'self',"
+                    " " + cleared + " WHERE id = ?",
+                    (visa_sub, visa_org, now, approval_key.x, approval_key.y, masked, shown, device.id))
+                applied = True
+            else:
+                conn.execute(
+                    "UPDATE devices SET link_visa_sub = ?, link_visa_org = ?, link_role = ?, link_email = ?,"
+                    " link_name = ?, link_approval_x = ?, link_approval_y = ?, link_challenge = ?,"
+                    " link_until = ? WHERE id = ?",
+                    (visa_sub, visa_org, role, masked, shown, approval_key.x, approval_key.y,
+                     b64url_encode(secrets.token_bytes(32)), now + OWNER_APPROVAL_WINDOW_S, device.id))
+                applied = False
+            return _row_device(conn.execute("SELECT * FROM devices WHERE id = ?", (device.id,)).fetchone()), applied
 
     def confirm_by_owner(
         self, device_id: str, *, approver_device_id: str, decision: str, challenge: str, signature: str,
@@ -653,7 +863,13 @@ class Store:
     ) -> tuple[Device, Device]:
         """SR-41: an active owner device approves or denies a pending Visa device with a Class 3
         approval-key signature over ``approvals.approval_message``. Returns ``(device, approver)``.
-        Raises ``RedeemError`` with a client-safe code."""
+        Raises ``RedeemError`` with a client-safe code.
+
+        SR-43 (link step): the same signature also completes a staff/viewer LINK — a Visa identity
+        pending on an already-active CLI device (``Device.link_pending``). Approving it attaches the
+        identity and the seat to that row; denying it, or letting it lapse, clears the link and
+        leaves the device exactly as it was.
+        """
         from .approvals import approval_message, verify_approval
         now = int(time.time()) if now is None else now
         if decision not in ("approve", "deny"):
@@ -668,27 +884,46 @@ class Store:
             if row is None:
                 raise RedeemError("unknown_device", 404)
             device = _row_device(row)
-            if device.id == approver.id or device.status != "pending" or device.approver != "owner" \
-                    or device.visa_org != visa_org:
+            pending_device = device.status == "pending" and device.approver == "owner"
+            pending_link = device.link_pending
+            target_org = device.visa_org if pending_device else device.link_visa_org
+            if device.id == approver.id or not (pending_device or pending_link) or target_org != visa_org:
                 raise RedeemError("not_awaiting_owner", 409)
-            if not isinstance(challenge, str) or not device.approval_challenge or not hmac.compare_digest(
-                    challenge.encode(), device.approval_challenge.encode()):
+            state_challenge = device.approval_challenge if pending_device else device.link_challenge
+            if not isinstance(challenge, str) or not state_challenge or not hmac.compare_digest(
+                    challenge.encode(), state_challenge.encode()):
                 raise RedeemError("challenge_mismatch", 409)
+            subject_sub = device.visa_sub if pending_device else device.link_visa_sub
+            subject_role = device.role if pending_device else device.link_role
             message = approval_message(
                 origin=origin, approver_device_id=approver.id, device_id=device.id, jkt=device.key.thumbprint,
-                visa_sub=device.visa_sub, role=device.role, challenge=device.approval_challenge, decision=decision)
+                visa_sub=subject_sub, role=subject_role, challenge=state_challenge, decision=decision)
             if not verify_approval(approver.approval_key, message, signature):
                 raise RedeemError("bad_signature", 401)
-            expired = device.confirm_deadline() <= now
+            expired = (device.confirm_deadline() if pending_device else (device.link_until or 0)) <= now
             if decision == "approve" and not expired:
-                conn.execute(  # R-1: owner set in the same statement as status = 'active'
-                    "UPDATE devices SET status = 'active', confirmed_at = ?, owner_id = ?, approved_by = ?,"
-                    " approval_challenge = '' WHERE id = ?",
-                    (now, _owner_for_activation(conn, None), approver.id, device.id))
-                _security_event(conn, "device_paired", device.id, now)
-            else:
+                if pending_device:
+                    conn.execute(  # R-1: owner set in the same statement as status = 'active'
+                        "UPDATE devices SET status = 'active', confirmed_at = ?, owner_id = ?, approved_by = ?,"
+                        " approval_challenge = '' WHERE id = ?",
+                        (now, _owner_for_activation(conn, None), approver.id, device.id))
+                    _security_event(conn, "device_paired", device.id, now)
+                else:  # link: the identity and the seat land on the row; the pairing is untouched
+                    conn.execute(
+                        "UPDATE devices SET role = ?, visa_sub = ?, visa_org = ?, membership_checked_at = ?,"
+                        " approval_x = link_approval_x, approval_y = link_approval_y, visa_email = link_email,"
+                        " visa_name = link_name, approved_by = ?, link_visa_sub = '', link_visa_org = '',"
+                        " link_role = '', link_email = '', link_name = '', link_approval_x = '',"
+                        " link_approval_y = '', link_challenge = '', link_until = NULL WHERE id = ?",
+                        (device.link_role, device.link_visa_sub, device.link_visa_org, now, approver.id, device.id))
+            elif pending_device:
                 self._revoke_locked(conn, device.id, by=approver.id, now=now,
                                     reason="approval_expired" if expired else "owner_denied")
+            else:  # link denied or lapsed: drop the request, keep the active CLI pairing
+                conn.execute(
+                    "UPDATE devices SET link_visa_sub = '', link_visa_org = '', link_role = '', link_email = '',"
+                    " link_name = '', link_approval_x = '', link_approval_y = '', link_challenge = '',"
+                    " link_until = NULL WHERE id = ?", (device.id,))
             out = _row_device(conn.execute("SELECT * FROM devices WHERE id = ?", (device.id,)).fetchone())
         if decision == "approve" and expired:
             raise RedeemError("request_expired", 410)
@@ -735,16 +970,53 @@ class Store:
         _security_event(conn, "device_revoked", device_id, now)
 
     def revoke_device(self, device_id: str, *, by: str, reason: str = "revoked",
-                      now: Optional[int] = None) -> Optional[Device]:
-        """Revoke; returns the device, or None when unknown. Idempotent for revoked devices."""
+                      now: Optional[int] = None, allow_last_owner: bool = False) -> Optional[Device]:
+        """Revoke; returns the device, or None when unknown. Idempotent for revoked devices.
+
+        The last active owner phone of a Visa tenant cannot be revoked by that phone itself
+        (``allow_last_owner=False``): losing it leaves the business with no phone that can
+        approve the next one, and only AC-104 recovery gets it back, 72 h later. Ops break-glass
+        surfaces (the dashboard operator session, ``hermes hq devices revoke --force``) pass
+        ``allow_last_owner=True``; they are a human at a terminal, and the audit line names them.
+        """
         now = int(time.time()) if now is None else now
         with self._conn(write=True) as conn:
             row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
             if row is None:
                 return None
             if row["status"] != "revoked":
+                if not allow_last_owner and _is_last_active_owner(conn, row):
+                    raise RedeemError("last_owner_device", 409)
                 self._revoke_locked(conn, device_id, by=by, reason=reason, now=now)
             return _row_device(conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone())
+
+    def activate_due_recovery(self, *, now: Optional[int] = None, device_id: Optional[str] = None) -> list[Device]:
+        """AC-104: activate every recovery phone whose 72 h are up. Returns what it activated.
+
+        Lazy on purpose: no scheduler has to run for a self-hosted tenant, and a phone that was
+        off at its deadline activates on its next poll (``authenticate_device_token``) or the next
+        ``hermes hq devices``. An owner phone activated this way is the tenant's owner from then
+        on: it sets ``confirmed_at`` and ``owner_id`` in the same statement as ``status``, so no
+        other activation path can be missed (R-1).
+        """
+        now = int(time.time()) if now is None else now
+        activated: list[Device] = []
+        with self._conn(write=True) as conn:
+            sql = ("SELECT * FROM devices WHERE status = 'pending' AND approver = 'recovery'"
+                   " AND pending_until IS NOT NULL AND pending_until <= ?")
+            args: tuple = (now,)
+            if device_id is not None:
+                sql += " AND id = ?"
+                args += (device_id,)
+            for row in conn.execute(sql, args).fetchall():
+                conn.execute(  # R-1: owner set in the same statement as status = 'active'
+                    "UPDATE devices SET status = 'active', confirmed_at = ?, owner_id = ?, approved_by = ?,"
+                    " approval_challenge = '' WHERE id = ? AND status = 'pending'",
+                    (now, _owner_for_activation(conn, None), "recovery:72h", row["id"]))
+                _security_event(conn, "device_paired", row["id"], now)
+                activated.append(_row_device(
+                    conn.execute("SELECT * FROM devices WHERE id = ?", (row["id"],)).fetchone()))
+        return activated
 
     def rename_device(self, device_id: str, label: str) -> Optional[Device]:
         with self._conn(write=True) as conn:

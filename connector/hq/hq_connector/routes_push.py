@@ -116,6 +116,8 @@ def add_routes(router: APIRouter, provider: Callable[[], Any], session: Callable
         items.extend(ask_items(p))
         from .routes_questions import question_items  # 1a: open blocking questions (hq.db)
         items.extend(question_items(p.store))
+        from .routes_offers import offer_items  # offers: agent-initiated work (spec §8.1)
+        items.extend(offer_items(p.store))
         items.sort(key=lambda i: (0 if i["tier"] == "T1" else 1, i["opened_at"], i["item_ref"]))
         t1 = sum(1 for i in items if i["tier"] == "T1")
         return {"backend_id": relay_backend_id(), "generated_at": int(time.time()), "items": items,
@@ -164,6 +166,11 @@ def add_routes(router: APIRouter, provider: Callable[[], Any], session: Callable
         elif ev.ref_type == "device":
             target = {"type": "device", "device_id": ev.ref_id}
             state = "info"
+        elif ev.kind == "offer":  # offers: the group's own count, never an item action
+            from .offers import Offers
+            counts = Offers(p.store).counts()
+            target = {"type": "offers", "open": counts["open"]}
+            state = "open" if counts["open"] else "resolved"
         elif ev.kind == "brief":  # A8: fetch /briefs/<id> for the brief itself
             target = {"type": "brief", "brief_id": ev.ref_id}
             state = "info"

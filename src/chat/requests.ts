@@ -32,7 +32,7 @@ import { utf8 } from '../pairing/bytes'
 
 export type HeldKind = 'approval' | 'clarify' | 'sudo' | 'secret' | 'vault'
 /** T1 = high risk (detail screen, hold + Class 3), T0 = one tap, RO = read-only (Deny / Cancel). */
-export type Tier = 'T1' | 'T0' | 'RO'
+export type Tier = 'T1' | 'T0' | 'RO' | 'O'
 export type HeldState = 'open' | 'stale' | 'sending' | 'failed' | 'superseded'
 export type EndReason = 'elsewhere' | 'expired'
 

@@ -18,6 +18,8 @@ import pytest
 import uvicorn
 
 from hq_broker.app import BrokerApp
+from hq_broker.calls import ToolGateway
+from hq_broker.catalog import Catalog, load_catalog
 from hq_broker.config import Limits
 from hq_broker.identity import derive_user_id
 from hq_broker.store import Principal, Store
@@ -93,14 +95,18 @@ class Client:
             parsed = json.loads(payload) if payload else None
         except ValueError:
             parsed = None
-        return resp.status, parsed, {k.lower(): v for k, v in resp.getheaders()}, payload
+        hdrs_out: dict[str, Any] = {k.lower(): v for k, v in resp.getheaders()}
+        hdrs_out["_set_cookie"] = [v for k, v in resp.getheaders() if k.lower() == "set-cookie"]
+        return resp.status, parsed, hdrs_out, payload
 
 
-def start_broker(store: Store, limits: Limits | None = None):
-    app = BrokerApp(store, limits or Limits(max_wait_s=2))
+def start_broker(store: Store, limits: Limits | None = None, composio: FakeComposio | None = None,
+                 catalog: Catalog | None = None, host: str = "127.0.0.1", connect=None):
+    gateway = ToolGateway(store, catalog or load_catalog(), composio or FakeComposio())
+    app = BrokerApp(store, limits or Limits(max_wait_s=2), gateway=gateway, connect=connect)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("127.0.0.1", 0))
+    sock.bind((host, 0))
     port = sock.getsockname()[1]
     config = uvicorn.Config(app.asgi, log_config=None, access_log=False, server_header=False,
                             lifespan="off", timeout_keep_alive=1)
@@ -116,8 +122,8 @@ def start_broker(store: Store, limits: Limits | None = None):
 
 
 @pytest.fixture
-def broker(store):
-    server, t, client = start_broker(store)
+def broker(store, fake_composio):
+    server, t, client = start_broker(store, composio=fake_composio)
     yield client
     server.should_exit = True
     t.join(timeout=5)
@@ -150,3 +156,36 @@ def two_tenants(store) -> tuple[TenantWorld, TenantWorld]:
     a = make_tenant(store, "salon-a", "orgAAAA1111")
     b = make_tenant(store, "salon-b", "orgBBBB2222")
     return a, b
+
+
+# -- E3: the connect world -----------------------------------------------------------------------
+
+@pytest.fixture
+def cw(store, tmp_path):
+    """Two tenants (salon-a, salon-b), each with an owner, a staff member and Google Calendar in
+    Front Desk's allow-list; a broker wired to the fake Composio and the fake Visa issuer."""
+    from hq_broker.connect_store import ConnectStore
+
+    from .connectkit import ORIGIN, ConnectWorld, build_service
+    from .fakevisa import FakeVisa
+
+    a = make_tenant(store, "salon-a", "orgAAAA1111")
+    b = make_tenant(store, "salon-b", "orgBBBB2222")
+    composio = FakeComposio(auth_configs={"ac_gcalManaged1": "googlecalendar",
+                                          "ac_gbpCustom01": "google_my_business"})
+    visa = FakeVisa(audience=ORIGIN)
+    for slug, org in (("salon-a", "orgAAAA1111"), ("salon-b", "orgBBBB2222")):
+        visa.add_member(f"owner-{slug}", org, "owner")
+        visa.add_member(f"staff-{slug}", org, "staff")
+    cs = ConnectStore(store)
+    cs.catalogue_set("googlecalendar", "ac_gcalManaged1", "managed")
+    cs.catalogue_set("google_my_business", "ac_gbpCustom01", "custom")
+    for slug in ("salon-a", "salon-b"):
+        cs.allow_toolkit(slug, "frontdesk", "googlecalendar")
+        cs.allow_toolkit(slug, "marketing", "google_my_business")
+    jwks = visa.write_jwks(tmp_path / "visa-jwks.json")
+    svc = build_service(store, composio, visa, jwks)
+    server, t, client = start_broker(store, connect=svc)
+    yield ConnectWorld(client, store, cs, svc, composio, visa, {"salon-a": a, "salon-b": b})
+    server.should_exit = True
+    t.join(timeout=5)

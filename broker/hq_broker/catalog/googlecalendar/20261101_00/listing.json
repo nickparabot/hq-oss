@@ -1,0 +1,1107 @@
+{
+  "toolkit": "googlecalendar",
+  "version": "20261101_00",
+  "source": "GET /api/v3.1/tools?toolkit_slug=googlecalendar&toolkit_versions=20261101_00&include_deprecated=true&limit=1000",
+  "fetched_at": "2026-11-03T18:33:22Z",
+  "total_items": 50,
+  "tools": {
+    "GOOGLECALENDAR_ACL_DELETE": {
+      "name": "Delete ACL Rule",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "30d8763e5182c8cdecb679875c1a93b5cc60851fcc8cbbd53a2164abae49a57c",
+      "input_properties": [
+        "calendar_id",
+        "rule_id"
+      ],
+      "input_required": [
+        "calendar_id",
+        "rule_id"
+      ]
+    },
+    "GOOGLECALENDAR_ACL_GET": {
+      "name": "Get ACL Rule",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "7f9268679d6f14119a998bfb21a1401a291dfdc6009c03fa849448eaadff3a0c",
+      "input_properties": [
+        "calendar_id",
+        "rule_id"
+      ],
+      "input_required": [
+        "calendar_id",
+        "rule_id"
+      ]
+    },
+    "GOOGLECALENDAR_ACL_INSERT": {
+      "name": "Create ACL Rule",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "e0c4a7b4f8b9f1810953206c88cd0751618ca2185f30011938eb826860e14258",
+      "input_properties": [
+        "calendar_id",
+        "role",
+        "scope",
+        "send_notifications"
+      ],
+      "input_required": [
+        "calendar_id",
+        "role",
+        "scope"
+      ]
+    },
+    "GOOGLECALENDAR_ACL_LIST": {
+      "name": "List ACL Rules",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "091925120873a184b9a7e05939be9167804d3f175a800f077e52b8ba79c30310",
+      "input_properties": [
+        "calendarId",
+        "maxResults",
+        "pageToken",
+        "showDeleted",
+        "syncToken"
+      ],
+      "input_required": [
+        "calendarId"
+      ]
+    },
+    "GOOGLECALENDAR_ACL_PATCH": {
+      "name": "Patch ACL Rule",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "a7e05915724261c41672175c7c995a731833f06d1f19b9c82befd891bd430090",
+      "input_properties": [
+        "calendar_id",
+        "role",
+        "rule_id",
+        "scope",
+        "send_notifications"
+      ],
+      "input_required": [
+        "calendar_id",
+        "rule_id"
+      ]
+    },
+    "GOOGLECALENDAR_ACL_UPDATE": {
+      "name": "Update ACL Rule",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "a6dd130b29240e5a06d45ec7d881057089d929c87b4e3416e85551fa5fef391a",
+      "input_properties": [
+        "calendar_id",
+        "role",
+        "rule_id",
+        "send_notifications"
+      ],
+      "input_required": [
+        "calendar_id",
+        "role",
+        "rule_id"
+      ]
+    },
+    "GOOGLECALENDAR_ACL_WATCH": {
+      "name": "Watch ACL Changes",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "3d4594dc4d96e88371c8c43b48976d1a12663a17b14825c1b63298e6c5dc8fab",
+      "input_properties": [
+        "address",
+        "calendarId",
+        "id",
+        "params",
+        "token",
+        "type"
+      ],
+      "input_required": [
+        "address",
+        "calendarId",
+        "id"
+      ]
+    },
+    "GOOGLECALENDAR_BATCH_EVENTS": {
+      "name": "Batch Events",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "destructiveHint",
+        "updateHint"
+      ],
+      "input_sha256": "7445b15a2b8a8d4a262f1a2c7b408768a039c399e2225970f961d50e5e0bb11b",
+      "input_properties": [
+        "fail_fast",
+        "operations"
+      ],
+      "input_required": [
+        "operations"
+      ]
+    },
+    "GOOGLECALENDAR_CALENDARS_DELETE": {
+      "name": "Delete Calendar",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "15fa783cf5c736e8cd53e5fcaeb4770e1688fc27bc9fd7062a47fec7dd3f64b3",
+      "input_properties": [
+        "calendar_id"
+      ],
+      "input_required": [
+        "calendar_id"
+      ]
+    },
+    "GOOGLECALENDAR_CALENDARS_UPDATE": {
+      "name": "Update Calendar",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "71d798047d9aa93ef948e4e34752d68b7738fb8d69540703806eed7660974ff1",
+      "input_properties": [
+        "calendarId",
+        "description",
+        "location",
+        "summary",
+        "timeZone"
+      ],
+      "input_required": [
+        "calendarId",
+        "summary"
+      ]
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_DELETE": {
+      "name": "Remove Calendar from List",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "cee1982437451f0e254e33749dc563bf9893f5363a730f6e16c0384e37e6d099",
+      "input_properties": [
+        "calendar_id"
+      ],
+      "input_required": [
+        "calendar_id"
+      ]
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_GET": {
+      "name": "Get Single Calendar by ID",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "a512dfeddb7606642fdda64325544983278bb2f2d238613d94093408a0ffe123",
+      "input_properties": [
+        "calendarId"
+      ],
+      "input_required": [
+        "calendarId"
+      ]
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_INSERT": {
+      "name": "Insert Calendar into List",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "idempotentHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "fedf6dc8f0605bd0b263b93fcada9feccb60ea76ccc60e39d5ee0cecb67738f9",
+      "input_properties": [
+        "backgroundColor",
+        "colorId",
+        "color_rgb_format",
+        "defaultReminders",
+        "foregroundColor",
+        "hidden",
+        "id",
+        "notificationSettings",
+        "selected",
+        "summaryOverride"
+      ],
+      "input_required": [
+        "id"
+      ]
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_PATCH": {
+      "name": "Patch Calendar List Entry",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "4dfda34ab4571eb392ba73fe41a2255c20ef91ef11542fc2833e801588384630",
+      "input_properties": [
+        "backgroundColor",
+        "calendar_id",
+        "colorId",
+        "colorRgbFormat",
+        "defaultReminders",
+        "foregroundColor",
+        "hidden",
+        "notificationSettings",
+        "selected",
+        "summaryOverride"
+      ],
+      "input_required": [
+        "calendar_id"
+      ]
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_UPDATE": {
+      "name": "Update Calendar List Entry",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "1452c8fc210610ba437c67a4c34602deea5515a8af4f079e3ce50c63f57f8f1f",
+      "input_properties": [
+        "backgroundColor",
+        "calendar_id",
+        "colorId",
+        "colorRgbFormat",
+        "defaultReminders",
+        "foregroundColor",
+        "hidden",
+        "notificationSettings",
+        "selected",
+        "summaryOverride"
+      ],
+      "input_required": [
+        "calendar_id"
+      ]
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_WATCH": {
+      "name": "Watch Calendar List",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "48c2bea50a2f946cfbc024837ceb1bbaa76ec5f86467bd7edba5536d93c29f11",
+      "input_properties": [
+        "address",
+        "expiration",
+        "id",
+        "params",
+        "token",
+        "type"
+      ],
+      "input_required": [
+        "address",
+        "id",
+        "type"
+      ]
+    },
+    "GOOGLECALENDAR_CHANNELS_STOP": {
+      "name": "Stop Channel",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "341bc64ca93bc446642629aeba6392ed2f5982716da263ba801cb3bb6a479b0d",
+      "input_properties": [
+        "id",
+        "resourceId",
+        "token"
+      ],
+      "input_required": [
+        "id",
+        "resourceId"
+      ]
+    },
+    "GOOGLECALENDAR_CLEAR_CALENDAR": {
+      "name": "Clear Calendar",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "9b38b5734a1cd700fd7f3c47b971c79e38f714062079d678be8ecab72539442d",
+      "input_properties": [
+        "calendar_id"
+      ],
+      "input_required": [
+        "calendar_id"
+      ]
+    },
+    "GOOGLECALENDAR_COLORS_GET": {
+      "name": "Get Color Definitions",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "07ef6823112950ec29a1f55b2b8bf6b70b529755ad20c8fb68bbd50d6a1b90a3",
+      "input_properties": [],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_CREATE_CALENDAR": {
+      "name": "Create a new calendar",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "dabe91cdd063f803759db7b2766a95270dc31428a1c44e72565251038312f001",
+      "input_properties": [
+        "description",
+        "location",
+        "summary",
+        "timezone"
+      ],
+      "input_required": [
+        "summary"
+      ]
+    },
+    "GOOGLECALENDAR_CREATE_EVENT": {
+      "name": "Create Event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "870acd3c4cb28223246ea270ebfd8b9a7a661441653d28e2154fba5c8c430973",
+      "input_properties": [
+        "attendees",
+        "birthdayProperties",
+        "calendar_id",
+        "create_meeting_room",
+        "description",
+        "end_date",
+        "end_datetime",
+        "eventType",
+        "event_duration_hour",
+        "event_duration_minutes",
+        "exclude_organizer",
+        "extended_properties",
+        "focusTimeProperties",
+        "guestsCanInviteOthers",
+        "guestsCanModify",
+        "guestsCanSeeOtherGuests",
+        "location",
+        "outOfOfficeProperties",
+        "recurrence",
+        "send_updates",
+        "start_date",
+        "start_datetime",
+        "summary",
+        "timezone",
+        "transparency",
+        "visibility",
+        "workingLocationProperties"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_DELETE_EVENT": {
+      "name": "Delete event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "9ed9734dd19b769518c30bca160c703cb41793cd204aa09f77ef2c2968070f34",
+      "input_properties": [
+        "calendar_id",
+        "event_id",
+        "send_notifications",
+        "send_updates"
+      ],
+      "input_required": [
+        "event_id"
+      ]
+    },
+    "GOOGLECALENDAR_DUPLICATE_CALENDAR": {
+      "name": "Create a calendar",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "cee0264a52490768a8daa77eacd60fbf7dae0f4667ddfd4198689399cfb1148d",
+      "input_properties": [
+        "summary"
+      ],
+      "input_required": [
+        "summary"
+      ]
+    },
+    "GOOGLECALENDAR_EVENTS_GET": {
+      "name": "Get Event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "468404e83abedb77abcc19280ea336cff6137818656f674aa783557b6a0742cf",
+      "input_properties": [
+        "calendar_id",
+        "event_id",
+        "max_attendees",
+        "time_zone"
+      ],
+      "input_required": [
+        "event_id"
+      ]
+    },
+    "GOOGLECALENDAR_EVENTS_IMPORT": {
+      "name": "Import Event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "a65c0319a1e095db1d5d2f32b6a518c232def737fb2ea336df073ee991208f95",
+      "input_properties": [
+        "attachments",
+        "attendees",
+        "calendar_id",
+        "colorId",
+        "conferenceDataVersion",
+        "description",
+        "end",
+        "extendedProperties",
+        "guestsCanInviteOthers",
+        "guestsCanModify",
+        "guestsCanSeeOtherGuests",
+        "iCalUID",
+        "location",
+        "recurrence",
+        "reminders",
+        "sequence",
+        "source",
+        "start",
+        "status",
+        "summary",
+        "supportsAttachments",
+        "transparency",
+        "visibility"
+      ],
+      "input_required": [
+        "end",
+        "iCalUID",
+        "start"
+      ]
+    },
+    "GOOGLECALENDAR_EVENTS_INSTANCES": {
+      "name": "Get Event Instances",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "840dc252f7a1bb1de2f846625299952599111d24fcbd2743ec2306cbe69273c5",
+      "input_properties": [
+        "calendarId",
+        "eventId",
+        "maxAttendees",
+        "maxResults",
+        "originalStart",
+        "pageToken",
+        "showDeleted",
+        "timeMax",
+        "timeMin",
+        "timeZone"
+      ],
+      "input_required": [
+        "calendarId",
+        "eventId"
+      ]
+    },
+    "GOOGLECALENDAR_EVENTS_LIST": {
+      "name": "List Events",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "e2d2fb864afe988a0c716179920982eb53909f19ce7d709c820356f389aa4a1b",
+      "input_properties": [
+        "alwaysIncludeEmail",
+        "calendarId",
+        "eventTypes",
+        "fields",
+        "iCalUID",
+        "maxAttendees",
+        "maxResults",
+        "orderBy",
+        "pageToken",
+        "privateExtendedProperty",
+        "query",
+        "sharedExtendedProperty",
+        "showDeleted",
+        "showHiddenInvitations",
+        "singleEvents",
+        "syncToken",
+        "timeMax",
+        "timeMin",
+        "timeZone",
+        "updatedMin"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_EVENTS_LIST_ALL_CALENDARS": {
+      "name": "List Events from All Calendars",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "f2b7ddc5303f504d85954506960f9a0a59453f3a1b5ae7cdca7dce912e5c7ad2",
+      "input_properties": [
+        "calendar_ids",
+        "event_types",
+        "max_results_per_calendar",
+        "q",
+        "response_detail",
+        "show_deleted",
+        "single_events",
+        "time_max",
+        "time_min"
+      ],
+      "input_required": [
+        "time_max",
+        "time_min"
+      ]
+    },
+    "GOOGLECALENDAR_EVENTS_MOVE": {
+      "name": "Move Event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "89ce2f16a194a9b6afdcd35b4ee39a147e732b64c215a6a8bba04c1d4a94aa01",
+      "input_properties": [
+        "calendar_id",
+        "destination",
+        "event_id",
+        "send_updates"
+      ],
+      "input_required": [
+        "calendar_id",
+        "destination",
+        "event_id"
+      ]
+    },
+    "GOOGLECALENDAR_EVENTS_WATCH": {
+      "name": "Watch Events",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "idempotentHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "6288ef1c8f819ae021387792ae37d338bc2165960aefc6f5d220cb565a689bcc",
+      "input_properties": [
+        "address",
+        "calendarId",
+        "id",
+        "params",
+        "payload",
+        "token",
+        "type"
+      ],
+      "input_required": [
+        "address",
+        "calendarId",
+        "id"
+      ]
+    },
+    "GOOGLECALENDAR_FIND_EVENT": {
+      "name": "Find event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "b1bdf6417d42a807e9227ec431f3046880f3dfed29d7daf92c71785a675f907d",
+      "input_properties": [
+        "calendar_id",
+        "event_types",
+        "max_results",
+        "order_by",
+        "page_token",
+        "query",
+        "show_deleted",
+        "single_events",
+        "time_max",
+        "time_min",
+        "updated_min"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_FIND_FREE_SLOTS": {
+      "name": "Find free slots",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "192a60197f1d1778ee1463b232d148d1b0a7f24a33044feed8f250b09bded29b",
+      "input_properties": [
+        "calendar_expansion_max",
+        "group_expansion_max",
+        "items",
+        "time_max",
+        "time_min",
+        "timezone"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_FREE_BUSY_QUERY": {
+      "name": "Query Calendar Availability",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "aa01906a55dc2a0fb610cdc87a2a7a9c54720fc053453985656fcd35c127bcc3",
+      "input_properties": [
+        "calendarExpansionMax",
+        "groupExpansionMax",
+        "items",
+        "timeMax",
+        "timeMin",
+        "timeZone"
+      ],
+      "input_required": [
+        "items",
+        "timeMax",
+        "timeMin"
+      ]
+    },
+    "GOOGLECALENDAR_GET_CALENDAR": {
+      "name": "Get Google Calendar",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "4984294d23acf8a223b126538747f6cc205aa863d918f1edeb1b869a2eb1ac91",
+      "input_properties": [
+        "calendar_id"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_GET_CALENDAR_PROFILE": {
+      "name": "Get Calendar Profile (Deprecated)",
+      "version": "20261101_00",
+      "deprecated": true,
+      "hint_tags": [
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "5bae3b9a8585220f42a525fdd1ad3ff6061b993f3cf986332c35b357366a3b53",
+      "input_properties": [],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_GET_CURRENT_DATE_TIME": {
+      "name": "Get current date and time",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "f5be81eab3066e873eb24a6e234152a2afefe03a5c0fa10f66a7bcb839da5fc1",
+      "input_properties": [
+        "timezone"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_GET_CURRENT_USER": {
+      "name": "Get Current Google Calendar User",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "6e98443ccaaaa0a6258d3f9ff3935165342e3ddba3eecccc690c9de0541f8195",
+      "input_properties": [],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_LIST_BUILDINGS": {
+      "name": "List Buildings",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "b44c5336eb0829aaeaa64f85eba10a3688800a42cb5f66af7f9d7af8052e2b3d",
+      "input_properties": [
+        "customer",
+        "maxResults",
+        "pageToken"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_LIST_CALENDARS": {
+      "name": "List Google Calendars",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "22fc080d4ecf20b4cd04eff1997a446018f56a945b1665999e85beb05699962b",
+      "input_properties": [
+        "max_results",
+        "min_access_role",
+        "page_token",
+        "show_deleted",
+        "show_hidden",
+        "sync_token"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_LIST_CALENDAR_RESOURCES": {
+      "name": "List Calendar Resources",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "f7324c0b363c2382c72d956cf8bee8946a54719a4cb0e3298290e1147e737100",
+      "input_properties": [
+        "customer",
+        "maxResults",
+        "orderBy",
+        "pageToken",
+        "query"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_LIST_SETTINGS": {
+      "name": "List Calendar Settings (Deprecated)",
+      "version": "20261101_00",
+      "deprecated": true,
+      "hint_tags": [
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "864210da06bcd809a1fc9563678953b6291608b8c811d164e745361ec64768db",
+      "input_properties": [
+        "maxResults",
+        "pageToken"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_PATCH_CALENDAR": {
+      "name": "Patch Calendar",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "1c14b3c7e16faa39f0cf29baf889121bd3e5d12a2e8be687e1931a31e9e87fba",
+      "input_properties": [
+        "calendar_id",
+        "description",
+        "location",
+        "summary",
+        "timezone"
+      ],
+      "input_required": [
+        "calendar_id"
+      ]
+    },
+    "GOOGLECALENDAR_PATCH_EVENT": {
+      "name": "Patch Event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "912bfb1fa997e52015808b3d33c5f030aaa2c2a491c9ebf3476911347c7a279c",
+      "input_properties": [
+        "anyone_can_add_self",
+        "attachments",
+        "attendees",
+        "attendees_omitted",
+        "calendar_id",
+        "color_id",
+        "conference_data",
+        "conference_data_version",
+        "description",
+        "end_time",
+        "event_id",
+        "extended_properties",
+        "focus_time_properties",
+        "guests_can_invite_others",
+        "guests_can_modify",
+        "guests_can_see_other_guests",
+        "location",
+        "max_attendees",
+        "out_of_office_properties",
+        "recurrence",
+        "reminders",
+        "rsvp_response",
+        "send_updates",
+        "sequence",
+        "source",
+        "start_time",
+        "status",
+        "summary",
+        "supports_attachments",
+        "timezone",
+        "transparency",
+        "visibility",
+        "working_location_properties"
+      ],
+      "input_required": [
+        "calendar_id",
+        "event_id"
+      ]
+    },
+    "GOOGLECALENDAR_QUICK_ADD": {
+      "name": "Quick Add Event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "69e792262beaed3c78b72c977740e8d9ae2dd9a905577e27e7fd692dda2c5318",
+      "input_properties": [
+        "calendar_id",
+        "send_updates",
+        "text"
+      ],
+      "input_required": [
+        "text"
+      ]
+    },
+    "GOOGLECALENDAR_REMOVE_ATTENDEE": {
+      "name": "Remove attendee from event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "fba1dd25be0684e4f8249c65034b431aa680102cb378e4b6b31cd7021cf1a806",
+      "input_properties": [
+        "attendee_email",
+        "calendar_id",
+        "event_id"
+      ],
+      "input_required": [
+        "attendee_email",
+        "event_id"
+      ]
+    },
+    "GOOGLECALENDAR_SETTINGS_GET": {
+      "name": "Get Calendar Setting",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "f653e84f5d7e743c33ff8cc3635f3615de9d74a0014d79a3ec1783a24f3a86fc",
+      "input_properties": [
+        "setting"
+      ],
+      "input_required": [
+        "setting"
+      ]
+    },
+    "GOOGLECALENDAR_SETTINGS_LIST": {
+      "name": "List Settings",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "445f52c223c7746717939c9cf22ea375b2fd6b5b6b0f891c9af2df3431b01924",
+      "input_properties": [
+        "maxResults",
+        "pageToken",
+        "syncToken"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_SETTINGS_WATCH": {
+      "name": "Watch Settings",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "createHint",
+        "idempotentHint",
+        "openWorldHint"
+      ],
+      "input_sha256": "221923d3130aa02d9e7562b31738c59de2cf7b762c93ed54818fe98b525bb016",
+      "input_properties": [
+        "address",
+        "expiration",
+        "id",
+        "params",
+        "token",
+        "type"
+      ],
+      "input_required": [
+        "address",
+        "id",
+        "type"
+      ]
+    },
+    "GOOGLECALENDAR_SYNC_EVENTS": {
+      "name": "Sync Events (Deprecated)",
+      "version": "20261101_00",
+      "deprecated": true,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "readOnlyHint"
+      ],
+      "input_sha256": "572a61f597f31a07504ca92680e9b9c640149538a22b78e17715d671ea3a38a0",
+      "input_properties": [
+        "calendar_id",
+        "event_types",
+        "max_results",
+        "page_token",
+        "single_events",
+        "sync_token"
+      ],
+      "input_required": []
+    },
+    "GOOGLECALENDAR_UPDATE_EVENT": {
+      "name": "Update Google event",
+      "version": "20261101_00",
+      "deprecated": false,
+      "hint_tags": [
+        "idempotentHint",
+        "openWorldHint",
+        "updateHint"
+      ],
+      "input_sha256": "886972fc56940f7c194e41ad41af724ad26142fef1c19435b66effab0212dd11",
+      "input_properties": [
+        "attendees",
+        "birthdayProperties",
+        "calendar_id",
+        "create_meeting_room",
+        "description",
+        "end_datetime",
+        "eventType",
+        "event_duration_hour",
+        "event_duration_minutes",
+        "event_id",
+        "extended_properties",
+        "focusTimeProperties",
+        "guestsCanInviteOthers",
+        "guestsCanModify",
+        "guestsCanSeeOtherGuests",
+        "location",
+        "outOfOfficeProperties",
+        "recurrence",
+        "send_updates",
+        "start_datetime",
+        "summary",
+        "timezone",
+        "transparency",
+        "visibility",
+        "workingLocationProperties"
+      ],
+      "input_required": [
+        "event_id",
+        "start_datetime"
+      ]
+    }
+  }
+}

@@ -227,3 +227,144 @@ def unblock_task(board: str, task_id: str) -> bool:
     except Exception as exc:
         _log.warning("hq-connector: question unblock failed: %s", type(exc).__name__)
         return False
+
+
+# ---- offers (spec 2026-11-12-hq-offer-card-spec §3.1, §6.1) -----------------------------------
+#
+# Three additions, all built on the same read-only / kanban_db-API footing as above:
+#
+# * ``task_detail``  — the evidence check for a ``task:`` ref and the "has it moved on" read;
+# * ``quiet_cards``  — class (a): cards that could run now and have not moved for 48 h;
+# * ``start_card`` / ``create_card`` — the ONE board write an accepted offer performs. Priority or
+#   one card creation, never an assignee change, a body edit, a merge, a deploy or an egress call
+#   (spec §7.1, AC-OF-9/10/26).
+
+OFFER_AUTHOR = "hq"
+
+
+def task_detail(board: str, task_id: str) -> Optional[dict]:
+    """One card: status, assignee, title and when it last moved (any event or comment)."""
+    try:
+        with _ro(board) as conn:
+            if conn is None:
+                return None
+            row = conn.execute(
+                "SELECT id, title, assignee, status, created_at, started_at, completed_at"
+                " FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            last_event = conn.execute(
+                "SELECT MAX(created_at) FROM task_events WHERE task_id = ?", (task_id,)).fetchone()
+            last_comment = conn.execute(
+                "SELECT MAX(created_at) FROM task_comments WHERE task_id = ?", (task_id,)).fetchone()
+            parents = conn.execute(
+                "SELECT t.id, t.status FROM tasks t JOIN task_links l ON l.parent_id = t.id"
+                " WHERE l.child_id = ?", (task_id,)).fetchall()
+    except sqlite3.Error as exc:
+        _log.debug("hq-connector: task detail read failed: %s", type(exc).__name__)
+        return None
+    stamps = [int(row["created_at"] or 0), int(row["started_at"] or 0)]
+    for r in (last_event, last_comment):
+        stamps.append(int((r[0] if r is not None else 0) or 0))
+    return {
+        "board": board, "task_id": row["id"], "title": row["title"] or "",
+        "assignee": row["assignee"] or "", "status": row["status"],
+        "created_at": int(row["created_at"] or 0),
+        "last_activity": max(stamps),
+        "parents": [{"id": p["id"], "status": p["status"]} for p in parents],
+        "parents_done": all(p["status"] in ("done", "archived") for p in parents),
+    }
+
+
+def quiet_cards(hours: int, boards: Optional[list[str]] = None, *, limit: int = 50,
+                now: Optional[int] = None) -> list[dict]:
+    """Class (a) candidates: could run now, assigned, and nothing has moved for ``hours``.
+
+    The caller still applies the offer-side rules (no open offer, no live suppression, one per
+    card per 7 days, no open ask) — this only reads the board.
+    """
+    import time as _time
+    now = int(_time.time()) if now is None else now
+    floor = now - max(1, int(hours)) * 3600
+    out: list[dict] = []
+    for board in boards if boards is not None else board_slugs():
+        try:
+            with _ro(board) as conn:
+                if conn is None:
+                    continue
+                rows = conn.execute(
+                    "SELECT id FROM tasks WHERE status = 'ready'"
+                    " AND assignee IS NOT NULL AND assignee != ''"
+                    " ORDER BY created_at LIMIT ?", (limit,)).fetchall()
+        except sqlite3.Error as exc:
+            _log.debug("hq-connector: quiet card read failed: %s", type(exc).__name__)
+            continue
+        for r in rows:
+            detail = task_detail(board, r["id"])
+            if detail is None or detail["last_activity"] > floor:
+                continue
+            if detail["assignee"] in ("hq",):
+                continue
+            out.append(detail)
+    out.sort(key=lambda d: (d["last_activity"], d["board"], d["task_id"]))
+    return out[:limit]
+
+
+def start_card(board: str, task_id: str, *, comment: str = "") -> Optional[dict]:
+    """AC-OF-9: one board write. Comment, priority to the front of the profile's queue, and
+    ``todo`` -> ``ready`` when every parent is done. Never an assignee, body or status override."""
+    try:
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect
+        conn = connect(board=board or None)
+        try:
+            task = kb.get_task(conn, task_id)
+            if task is None:
+                return None
+            if comment:
+                kb.add_comment(conn, task_id, OFFER_AUTHOR, comment)
+            detail = task_detail(board, task_id) or {}
+            if detail.get("status") in ("done", "archived"):
+                return None
+            before = int(getattr(task, "priority", 0) or 0)
+            row = conn.execute("SELECT MAX(priority) AS p FROM tasks WHERE assignee = ?"
+                               " AND status = 'ready'", (getattr(task, "assignee", "") or "",)).fetchone()
+            front = int((row["p"] if row is not None and row["p"] is not None else before) or 0)
+            priority = front + 1
+            kb.edit_task(conn, task_id, priority=priority)
+            promoted = None
+            if detail.get("status") == "todo" and detail.get("parents_done"):
+                ok, reason = kb.promote_task(conn, task_id, actor=OFFER_AUTHOR,
+                                             reason="offer accepted in HQ")
+                promoted = "ready" if ok else (reason or "")
+            elif detail.get("status") in ("scheduled", "blocked"):
+                # A parked card accepts the same way a paused one does: resume it, and let the
+                # dispatcher's own parent re-gate decide whether it can actually run.
+                promoted = "ready" if kb.unblock_task(conn, task_id) else ""
+            after = kb.get_task(conn, task_id)
+            return {"board": board, "task_id": task_id,
+                    "status": getattr(after, "status", detail.get("status")),
+                    "priority": int(getattr(after, "priority", priority) or priority),
+                    "promoted": promoted}
+        finally:
+            conn.close()
+    except Exception as exc:
+        _log.warning("hq-connector: offer start_card failed: %s", type(exc).__name__)
+        return None
+
+
+def create_card(board: str, *, title: str, body: str, assignee: str) -> Optional[str]:
+    """AC-OF-10: exactly one card, assigned to the offering profile, dispatched normally."""
+    try:
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect
+        conn = connect(board=board or None)
+        try:
+            return kb.create_task(conn, title=title, body=body, assignee=assignee,
+                                  created_by=OFFER_AUTHOR, board=board or None)
+        finally:
+            conn.close()
+    except Exception as exc:
+        _log.warning("hq-connector: offer create_card failed: %s", type(exc).__name__)
+        return None
+

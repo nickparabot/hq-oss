@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import { VisaSignIn } from '../../app/visa/index'
 import type { SignInResult } from './client'
 import { VisaError } from './errors'
+import { forgetBackend } from '../backends'
+import type { BackendRecord } from '../backends/store'
 import { maskEmail } from './format'
 
 jest.mock('react-native-safe-area-context', () => {
@@ -11,6 +13,11 @@ jest.mock('react-native-safe-area-context', () => {
 })
 jest.mock('expo-router', () => ({ router: { push: jest.fn(), replace: jest.fn(), back: jest.fn() } }))
 jest.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => undefined, deleteItemAsync: async () => undefined, WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6 }))
+// AC-FO-9: starting again clears the lapsed record (and its keys) before reopening set-up.
+jest.mock('../backends', () => {
+  const actual = jest.requireActual('../backends')
+  return { ...actual, forgetBackend: jest.fn(async () => undefined) }
+})
 
 const result: SignInResult = {
   idToken: 'id.token.sig',
@@ -122,12 +129,47 @@ describe('Your businesses (A-V2, AC-87)', () => {
     expect(peekBusiness('org1')).toMatchObject({ origin: 'https://hq-test.ourco.example', role: 'owner' })
   })
 
-  it('marks a business this phone already waits for or has set up', async () => {
-    const pending = { id: 'b1', origin: 'https://hq-test.ourco.example', deviceId: 'd', label: 'x', name: 'x', profile: '', status: 'pending' as const, pairedAt: 1, fingerprint: 'f', securityLevel: 'tee', approvalKey: true, approver: 'ops' as const }
+  it('marks a live pending request as waiting, with no button', async () => {
+    const until = Math.floor(Date.now() / 1000) + 1800
+    const pending: BackendRecord = { id: 'b1', origin: 'https://hq-test.ourco.example', deviceId: 'd', label: 'x', name: 'x', profile: '', status: 'pending', pairedAt: 1, pendingUntil: until, fingerprint: 'f', securityLevel: 'tee', approvalKey: true, approver: 'ops' }
     await render(<VisaSignIn client={fake()} loadRecords={async () => [pending]} />)
     await tapSignIn()
     expect(screen.getByText('Waiting for Muchiround')).toBeTruthy()
     expect(screen.queryByText('Set up this phone')).toBeNull()
+    expect(screen.queryByText('Start again')).toBeNull()
+  })
+
+  it('a lapsed pending request is Expired with Start again, which clears it and reopens set-up', async () => {
+    const { router } = jest.requireMock('expo-router') as { router: { push: jest.Mock } }
+    const stale: BackendRecord = { id: 'b1', origin: 'https://hq-test.ourco.example', deviceId: 'd', label: 'x', name: 'x', profile: '', status: 'pending', pairedAt: 1, pendingUntil: Math.floor(Date.now() / 1000) - 60, fingerprint: 'f', securityLevel: 'tee', approvalKey: true, approver: 'owner' }
+    await render(<VisaSignIn client={fake()} loadRecords={async () => [stale]} />)
+    await tapSignIn()
+    // The old dead row: no "Waiting…" chip, a named outcome and one way forward (AC-FO-9).
+    expect(screen.getByText('Expired')).toBeTruthy()
+    expect(screen.queryByText('Waiting for the owner')).toBeNull()
+    expect(screen.queryByText('Waiting for Muchiround')).toBeNull()
+    await act(async () => {
+      fireEvent.press(screen.getByText('Start again'))
+    })
+    expect(forgetBackend).toHaveBeenCalledWith(expect.objectContaining({ id: 'b1', status: 'pending' }))
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/visa/setup', params: { org: 'org1' } })
+  })
+
+  it('a recovery past its 72 h is Recovery ready with Check now, which opens its screen and never restarts', async () => {
+    const { router } = jest.requireMock('expo-router') as { router: { push: jest.Mock } }
+    ;(forgetBackend as unknown as jest.Mock).mockClear()
+    const ready: BackendRecord = { id: 'b1', origin: 'https://hq-test.ourco.example', deviceId: 'd', label: 'x', name: 'x', profile: '', status: 'pending', pairedAt: 1, pendingUntil: Math.floor(Date.now() / 1000) - 60, fingerprint: 'f', securityLevel: 'tee', approvalKey: true, approver: 'recovery' }
+    await render(<VisaSignIn client={fake()} loadRecords={async () => [ready]} />)
+    await tapSignIn()
+    expect(screen.getByText('Recovery ready')).toBeTruthy()
+    expect(screen.queryByText('Expired')).toBeNull()
+    expect(screen.queryByText('Start again')).toBeNull()
+    await act(async () => {
+      fireEvent.press(screen.getByText('Check now'))
+    })
+    // The check lives on the phone's own screen; the recovery itself is never thrown away here.
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/backend/[id]', params: { id: 'b1' } })
+    expect(forgetBackend).not.toHaveBeenCalled()
   })
 
   it('a viewer row says View only', async () => {

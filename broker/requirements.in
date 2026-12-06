@@ -5,3 +5,4 @@
 # E2 adds the MCP SDK (Streamable HTTP on Starlette); E3 adds cryptography (Visa JWT + device JWS).
 starlette==1.10.0
 uvicorn==0.54.0
+cryptography==50.0.2

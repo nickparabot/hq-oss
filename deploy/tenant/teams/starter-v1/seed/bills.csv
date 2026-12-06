@@ -1,0 +1,8 @@
+bill_id,name,provider,amount_usd,due_date,frequency,autopay,category,status
+BL01,Rent,Demo Properties (fictional),350.00,2026-11-04,monthly,no,housing,due
+BL02,Electricity (prepaid token),ZESA,60.00,2026-11-06,monthly,no,utilities,due
+BL03,Water,City of Harare,25.00,2026-11-10,monthly,no,utilities,due
+BL04,Home internet,Demo Fibre (fictional),45.00,2026-11-08,monthly,yes,utilities,due
+BL05,"School fees, term 3",Demo Primary School (fictional),120.00,2026-11-15,termly,no,school,due
+BL06,Medical aid,Demo Health (fictional),85.00,2026-11-05,monthly,yes,health,due
+BL07,Streaming,Demo Stream (fictional),8.00,2026-11-12,monthly,yes,other,due

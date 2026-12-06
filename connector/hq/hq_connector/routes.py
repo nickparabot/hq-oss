@@ -172,6 +172,21 @@ def build_router(get_provider: Callable[[], Optional[HqDeviceProvider]], *,
         version = hermes_version()
         role = role_of(p, sess, device_id) if p is not None else OPERATOR
         visa_on = bool(p is not None and p.settings.visa.usable)
+        # P2 metering: which state this business is in, so the app can show the allowance and the
+        # wall before a staff seat hits it. Only this device's own business — never another's.
+        usage = None
+        if p is not None and device_id:
+            device = p.store.get_device(device_id)
+            from . import get_wall
+            wall = get_wall(p)
+            if device is not None and device.visa_org and wall is not None:
+                st = wall.state_for_org(device.visa_org)
+                if st is not None:
+                    usage = {"org_id": st["org_id"], "state": st["state"], "period": st["period"],
+                             "pct": st["pct"], "token_allowance": st["token_allowance"],
+                             "tokens_used": st["tokens_used"], "actions": st["actions"],
+                             "projection": st["projection"], "seat_state": st["state"],
+                             "message": st["message"]}
         return {
             "connector": {"name": CONNECTOR_NAME, "version": CONNECTOR_VERSION, "enabled": p is not None},
             "hermes": {"version": version, "supported_range": HERMES_RANGE, "in_range": _in_range(version)},
@@ -209,6 +224,7 @@ def build_router(get_provider: Callable[[], Optional[HqDeviceProvider]], *,
             # token or file path for any integration ever appears here (R2, SR-1).
             "integrations": public_summary(integ),
             "contract": backend_contract(),
+            "usage": usage,
             "features": {"inbox": True, "decisions": True, "push": True, "asks": True,
                          # 1a: the app pins question cards and answers them with a decision record.
                          "questions": True,
@@ -221,6 +237,8 @@ def build_router(get_provider: Callable[[], Optional[HqDeviceProvider]], *,
                          "projects": copy.deepcopy(PROJECTS_FEATURE),
                          # D11 (spec v1.1 Flow 2): "needs an update" when False.
                          "visa_pair": True,
+                         # P2: the app shows the allowance/wall panel when this is true.
+                         "metering": usage is not None,
                          # C-6: whether room needs-you can reach the queue on THIS backend, and
                          # why not when it can't. A room leg that refuses to enqueue is otherwise
                          # indistinguishable from calm.
@@ -252,6 +270,8 @@ def build_router(get_provider: Callable[[], Optional[HqDeviceProvider]], *,
         me = _device_id_of(sess)
         if role_of(p, sess, me) in ("staff", "viewer") and device_id != me:
             return role_error()
+        # A phone unpairing ITSELF goes through the last-owner guard (AC-104): losing the only
+        # owner phone is a 72 h recovery, not a tap.
         return _revoke(p, device_id, by=str(sess.user_id), ip=_audit.client_ip(request))
 
     # ---- HQ D11 C-V2: Visa pairing + owner approval (routes_visa.py) -----------------------------
@@ -288,6 +308,11 @@ def build_router(get_provider: Callable[[], Optional[HqDeviceProvider]], *,
 
     from .routes_questions import add_routes as add_question_routes
     add_question_routes(router, provider, _session, _device_id_of)
+
+    # ---- offer cards (routes_offers.py; spec 2026-11-12-hq-offer-card-spec) -----------------------
+
+    from .routes_offers import add_routes as add_offer_routes
+    add_offer_routes(router, provider, _session, _device_id_of)
 
     # ---- admin (operator surface; never routed on the HQ hostname) -------------------------------
 
@@ -329,7 +354,8 @@ def build_router(get_provider: Callable[[], Optional[HqDeviceProvider]], *,
         sess = _require_operator(request)
         p = provider()
         try:
-            device = p.store.confirm_device(device_id, approve=body.approve, by=str(sess.user_id))
+            device = p.store.confirm_device(device_id, approve=body.approve, by=str(sess.user_id),
+                                            auto_adopt_enabled=p.settings.visa.auto_adopts_first_owner)
         except KeyError:
             raise HTTPException(status_code=404, detail="unknown device")
         except ValueError as exc:
@@ -357,13 +383,23 @@ def build_router(get_provider: Callable[[], Optional[HqDeviceProvider]], *,
     @router.delete("/admin/devices/{device_id}")
     async def admin_revoke(device_id: str, request: Request) -> Any:
         sess = _require_operator(request)
-        return _revoke(provider(), device_id, by=str(sess.user_id), ip=_audit.client_ip(request))
+        # Ops break-glass: an operator session may remove a business's last owner phone (a lost
+        # phone, before fingerprint sign-in even). The phone itself may not (routes/_revoke).
+        return _revoke(provider(), device_id, by=str(sess.user_id), ip=_audit.client_ip(request),
+                       allow_last_owner=True)
 
     return router
 
 
-def _revoke(p: HqDeviceProvider, device_id: str, *, by: str, ip: str) -> Any:
-    device = p.store.revoke_device(device_id, by=by)
+def _revoke(p: HqDeviceProvider, device_id: str, *, by: str, ip: str,
+            allow_last_owner: bool = False) -> Any:
+    try:
+        device = p.store.revoke_device(device_id, by=by, allow_last_owner=allow_last_owner)
+    except RedeemError as exc:
+        # AC-104 / SR-41: the last owner phone of a business may not unpair itself. Ops may
+        # (dashboard, `hermes hq devices revoke --force`), and the audit line names them.
+        _audit.audit("device_revoke", outcome="rejected", reason=exc.code, device_id=device_id, by=by, ip=ip)
+        return JSONResponse({"error": exc.code}, status_code=exc.status)
     if device is None:
         raise HTTPException(status_code=404, detail="unknown device")
     effects = on_revoked(device.id)

@@ -1,0 +1,6 @@
+store_id,name,kind,delivery_fee_usd,min_order_usd,lead_days,online_order,open_days
+ST01,Demo OK Mart (fictional),supermarket,2.00,15.00,1,yes,Mon-Sun
+ST02,Demo Fresh Grocer (fictional),fresh,3.00,20.00,1,yes,Mon-Sat
+ST03,Demo Wholesale (fictional),bulk,5.00,50.00,2,yes,Mon-Fri
+ST04,Demo Pharmacy (fictional),pharmacy,2.50,10.00,1,yes,Mon-Sat
+ST05,Demo Gas & Hardware (fictional),hardware,0.00,0.00,1,no,Mon-Sat

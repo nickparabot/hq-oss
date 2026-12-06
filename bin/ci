@@ -95,6 +95,15 @@ for d in "$(getent passwd "$(id -u)" | cut -d: -f6)/.local/bin" "$HOME/.local/bi
   [[ -d "$d" && ":$PATH:" != *":$d:"* ]] && PATH="$d:$PATH"
 done
 export PATH
+# Contributor machines: bin/setup writes the pinned Hermes checkout CI uses (HERMES_AGENT_DIR,
+# HERMES_AGENT_REPO, HERMES_PYTHON) here. Absent when Hermes is installed in ~/.hermes, where that
+# checkout is the pin.
+CI_ENV="${HQ_CI_ENV:-$HOME/.config/hq/ci.env}"
+if [[ -f "$CI_ENV" ]]; then
+  echo "using $CI_ENV"
+  # shellcheck source=/dev/null
+  . "$CI_ENV"
+fi
 export CI=1 EXPO_NO_TELEMETRY=1 EXPO_NO_GIT_STATUS=1 DO_NOT_TRACK=1
 rm -rf tmp/prebuild tmp/export
 mkdir -p tmp
@@ -177,6 +186,8 @@ step "Contract: app gateway manifest (AC-63)"   connector/bin/contract
 step "Connector: pytest (incl. real-dashboard e2e)" connector/bin/test -q
 step "Relay: pytest (fake FCM, real HTTP, container packaging)" relay/bin/test -q
 step "Broker: pytest (fake Composio, tenancy AC-6, container packaging)" broker/bin/test -q
+step "Tenant template: pytest (compose/Dockerfile/allowlist guards, boot + seed, operator scripts)" deploy/tenant/bin/test -q
+step "Broker: Hermes v0.22.5 interop (AC-8, AC-46; Docker)" broker/bin/hermes-interop
 step "Guard rails: static (G1 G3 G4 G5 G8, ids, OTA rule 7)" node scripts/guardrails.mjs static
 step "G2 ios-bundle + android-bundle: expo export" bundle_both
 step "Licences: lockfile scan + notices drift (AC-61, L-4)" node scripts/licences.mjs --check --export-dir tmp/export

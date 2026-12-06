@@ -3,6 +3,8 @@
  *
  *  - Consecutive tool calls collapse into one ActivityGroup row per run of the turn (answer first,
  *    PRD 3.6): one-line rows with a duration, and "Show details" for today's per-tool detail.
+ *  - A typed block from the connector (v1: a chart) is its own row, never folded into an activity
+ *    group: it is the answer, not a step.
  *  - Agent-delivered files from the M1 media manifest are placed on the message that delivered
  *    them (AC-M1), never at the end or in a separate list.
  *
@@ -10,7 +12,7 @@
  */
 import type { MediaItem } from '../media/wire'
 import { countMediaTags } from '../media/tags'
-import type { AssistantItem, NoticeItem, ToolItem, TranscriptItem, UserItem } from './transcript'
+import type { ArtifactItem, AssistantItem, NoticeItem, ToolItem, TranscriptItem, UserItem } from './transcript'
 import { toolLabel } from './tool-summary'
 
 export type DisplayRow =
@@ -18,6 +20,8 @@ export type DisplayRow =
   | { kind: 'assistant'; id: string; item: AssistantItem; media: MediaItem[] }
   | { kind: 'notice'; id: string; item: NoticeItem }
   | { kind: 'activity'; id: string; tools: ToolItem[] }
+  /** A typed block from the connector (v1: a chart), drawn in place of the tool row it came from. */
+  | { kind: 'artifact'; id: string; item: ArtifactItem }
   /** Files a tool delivered (TTS, image generation) with no reply after it yet. */
   | { kind: 'media'; id: string; media: MediaItem[] }
 
@@ -119,6 +123,7 @@ export function displayRows(items: readonly TranscriptItem[], placed: ReadonlyMa
     flush()
     if (it.kind === 'user') rows.push({ kind: 'user', id: it.id, item: it })
     else if (it.kind === 'assistant') rows.push({ kind: 'assistant', id: it.id, item: it, media: placed.get(it.id) ?? [] })
+    else if (it.kind === 'artifact') rows.push({ kind: 'artifact', id: it.id, item: it })
     else rows.push({ kind: 'notice', id: it.id, item: it })
   }
   flush()

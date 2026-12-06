@@ -49,6 +49,15 @@ services:
       HQC_USER_ID_KEY_FILE: /run/secrets/hqc-user-id-key
       HQC_COMPOSIO_API_KEY_FILE: /run/secrets/composio-api-key
       HQC_COMPOSIO_WEBHOOK_SECRET_FILE: /run/secrets/composio-webhook-secret
+      # E3 connect flow: public identifiers only, set in Coolify at G3/G5. While the origin or a
+      # client id is empty the connect routes are 404 (nothing is half-on). The Visa JWKS lives
+      # on the data volume, installed with `hqc visa-jwks` (public keys only, 0644).
+      HQC_PUBLIC_ORIGIN: ${HQC_PUBLIC_ORIGIN:-}
+      HQC_VISA_ISSUER: ${HQC_VISA_ISSUER:-https://visa.ourco.example/oidc}
+      HQC_VISA_NATIVE_CLIENT_ID: ${HQC_VISA_NATIVE_CLIENT_ID:-}
+      HQC_VISA_WEB_CLIENT_ID: ${HQC_VISA_WEB_CLIENT_ID:-}
+      HQC_VISA_JWKS_FILE: /data/visa-jwks.json
+      HQC_APP_DONE_URL: ${HQC_APP_DONE_URL:-}
     volumes:
       - type: volume
         source: hq-connect-data

@@ -139,7 +139,8 @@ export interface OpenItem {
   target: { type: string; board?: string; taskId?: string; sessionId?: string }
   /** The item's real kind and tier from `GET inbox` (N-6: shown beside the brief's own words). */
   kind?: EventKind
-  tier?: 'T1' | 'T0'
+  /** `O` is an offer card (spec 2026-11-12-hq-offer-card-spec §2.4): never a decision chip target. */
+  tier?: 'T1' | 'T0' | 'O'
   /** Kanban card title (needs_input only), from the board, not from the brief. */
   title?: string
 }

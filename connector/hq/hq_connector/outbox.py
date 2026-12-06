@@ -20,6 +20,8 @@ merge_ask          hq.decisions.urgent     1    ``hermes hq ask merge`` / Kanban
 deploy_ask         hq.decisions.urgent     1    ``hermes hq ask deploy`` (asks.py)
 brief              hq.briefs               0    ``hermes hq brief publish`` / ``hq_brief_publish`` (briefs.py)
 question           hq.decisions.urgent     1    ``kanban_ask`` + ``kanban_schedule`` (questions.py)
+usage_alert        hq.alerts               0    allowance crossed 80%/100% (metering.py)
+offer              hq.decisions            0    ``hermes hq offer raise`` / ``kanban_offer`` (offers.py)
 =================  ======================  ===  ==========================================
 """
 from __future__ import annotations
@@ -78,6 +80,9 @@ KINDS: dict[str, Kind] = {k.name: k for k in (
     # 1a: a blocking question was parked (questions_guard.on_post_tool_call). ref_id is the
     # question id; urgent because the card is stopped until it is answered, resolved on answer.
     Kind("question", CHANNEL_URGENT, 1, "T1", "request"),
+    # P2 metering: a business crossed 80% or 100% of its allowance (metering._record_alert).
+    # ref_id is "<org>:<period>:<threshold>"; never resolved, the ops channel just reads it.
+    Kind("usage_alert", CHANNEL_ALERTS, 0, "", "none"),
     # C-6: a room event that waits on the operator. `ref_type="room"` is what tells the phone
     # WHICH row badges (a room event carrying a "request" ref would badge a chat row), and the
     # room changes where the badge lands, not what it means: same classes as their one-to-one
@@ -86,6 +91,10 @@ KINDS: dict[str, Kind] = {k.name: k for k in (
     # one screen giving two answers (AC-RM10).
     Kind("room_approval", CHANNEL_URGENT, 1, "T1", "room"),
     Kind("room_clarify", CHANNEL_DECISIONS, 0, "T0", "room"),
+    # Offer cards (offers.py): an agent saying "nothing is waiting, but here is work I could do".
+    # Content-free push on the ordinary decisions channel, p=0, and never in the T1 count or the
+    # launcher badge (spec O-1, O-12). ref_id is the offer id; resolved when the last open one closes.
+    Kind("offer", CHANNEL_DECISIONS, 0, "O", "none"),
 )}
 ROOM_KINDS = frozenset({"room_approval", "room_clarify"})
 #: How long a room row may stay unresolved before it is a missed close rather than a live wait. A
@@ -296,6 +305,17 @@ class Outbox:
                     (dedupe_key,)).fetchall()
                 _end_room_links(conn, [r["ref_id"] for r in rows if r["ref_id"]])
             return cur.rowcount == 1
+
+    def resolve_prefix(self, prefix: str, resolution: str, *, now: Optional[int] = None) -> int:
+        """Resolve pending events by a ``dedupe_key`` prefix (an offer group closed, say)."""
+        now = int(time.time()) if now is None else now
+        with self.store._conn(write=True) as conn:
+            cur = conn.execute(
+                "UPDATE push_events SET resolved_at = ?, resolution = ?,"
+                " state = CASE WHEN state = 'pending' THEN 'cancelled' ELSE state END"
+                " WHERE dedupe_key LIKE ? AND resolved_at IS NULL",
+                (now, resolution[:32], f"{prefix}%"))
+            return cur.rowcount
 
     def resolve_ref(self, ref_type: str, ref_id: str, resolution: str, *, now: Optional[int] = None) -> int:
         now = int(time.time()) if now is None else now

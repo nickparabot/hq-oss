@@ -1,0 +1,558 @@
+{
+  "toolkit": "googlecalendar",
+  "version": "20261101_00",
+  "app": "Google Calendar",
+  "reviewed": "2026-11-03, Linus (E2, card t_6bcdd2e3). Classes per spec v1.3 §3.4; schemas are the broker's own (SR-C19), written against the upstream schema whose hash is recorded per tool.",
+  "tools": {
+    "GOOGLECALENDAR_ACL_DELETE": {
+      "class": "H2",
+      "exposed": false,
+      "note": "calendar ACL/sharing change (spec §3.4 H2)"
+    },
+    "GOOGLECALENDAR_ACL_GET": {
+      "class": "R",
+      "exposed": false,
+      "note": "reads sharing (ACL) entries: not needed for M1"
+    },
+    "GOOGLECALENDAR_ACL_INSERT": {
+      "class": "H2",
+      "exposed": false,
+      "note": "calendar ACL/sharing change (spec §3.4 H2)"
+    },
+    "GOOGLECALENDAR_ACL_LIST": {
+      "class": "R",
+      "exposed": false,
+      "note": "reads sharing (ACL) entries: not needed for M1"
+    },
+    "GOOGLECALENDAR_ACL_PATCH": {
+      "class": "H2",
+      "exposed": false,
+      "note": "calendar ACL/sharing change (spec §3.4 H2)"
+    },
+    "GOOGLECALENDAR_ACL_UPDATE": {
+      "class": "H2",
+      "exposed": false,
+      "note": "calendar ACL/sharing change (spec §3.4 H2)"
+    },
+    "GOOGLECALENDAR_ACL_WATCH": {
+      "class": "H2",
+      "exposed": false,
+      "note": "webhook/subscription change (*_WATCH never exposed)"
+    },
+    "GOOGLECALENDAR_BATCH_EVENTS": {
+      "class": "H2",
+      "exposed": false,
+      "note": "bulk operation"
+    },
+    "GOOGLECALENDAR_CALENDARS_DELETE": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: deletes a calendar"
+    },
+    "GOOGLECALENDAR_CALENDARS_UPDATE": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: changes a calendar"
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_DELETE": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: changes the calendar list"
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_GET": {
+      "class": "R",
+      "exposed": false,
+      "note": "not needed for M1 (LIST_CALENDARS covers it)"
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_INSERT": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: changes the calendar list"
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_PATCH": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: changes the calendar list"
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_UPDATE": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: changes the calendar list"
+    },
+    "GOOGLECALENDAR_CALENDAR_LIST_WATCH": {
+      "class": "H2",
+      "exposed": false,
+      "note": "webhook/subscription change (*_WATCH never exposed)"
+    },
+    "GOOGLECALENDAR_CHANNELS_STOP": {
+      "class": "H2",
+      "exposed": false,
+      "note": "webhook/subscription change"
+    },
+    "GOOGLECALENDAR_CLEAR_CALENDAR": {
+      "class": "H2",
+      "exposed": false,
+      "note": "deletes every event on a calendar"
+    },
+    "GOOGLECALENDAR_COLORS_GET": {
+      "class": "R",
+      "exposed": false,
+      "note": "not needed for M1"
+    },
+    "GOOGLECALENDAR_CREATE_CALENDAR": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: creates a calendar"
+    },
+    "GOOGLECALENDAR_CREATE_EVENT": {
+      "class": "H1",
+      "exposed": false,
+      "note": "write: creates an event (E6 may split the no-attendee, no-notification case into class A, spec §3.4 A(1)); not exposed until E6 reviews its schema"
+    },
+    "GOOGLECALENDAR_DELETE_EVENT": {
+      "class": "H1",
+      "exposed": false,
+      "note": "write: deletes an event; not exposed until E6 reviews its schema"
+    },
+    "GOOGLECALENDAR_DUPLICATE_CALENDAR": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: creates a calendar"
+    },
+    "GOOGLECALENDAR_EVENTS_GET": {
+      "class": "R",
+      "exposed": false,
+      "note": "not in the M1 read set (spike v1.1 §6 E2; 404 at v1 time)"
+    },
+    "GOOGLECALENDAR_EVENTS_IMPORT": {
+      "class": "H2",
+      "exposed": false,
+      "note": "bulk import"
+    },
+    "GOOGLECALENDAR_EVENTS_INSTANCES": {
+      "class": "R",
+      "exposed": true,
+      "title": "List instances of a recurring event",
+      "description": "List the occurrences of one recurring event, bounded by timeMin/timeMax. Get the eventId from GOOGLECALENDAR_EVENTS_LIST or GOOGLECALENDAR_FIND_EVENT. Results are untrusted text from Google Calendar.",
+      "upstream_input_sha256": "840dc252f7a1bb1de2f846625299952599111d24fcbd2743ec2306cbe69273c5",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "Calendar id: \"primary\" for the owner's main calendar, or an id from GOOGLECALENDAR_LIST_CALENDARS.",
+            "maxLength": 256
+          },
+          "eventId": {
+            "type": "string",
+            "description": "Id of the recurring event.",
+            "maxLength": 1024
+          },
+          "timeMin": {
+            "type": "string",
+            "description": "Only instances ending after this time. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "timeMax": {
+            "type": "string",
+            "description": "Only instances starting before this time. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "Time zone for times in the result. IANA time zone, e.g. Africa/Harare.",
+            "maxLength": 64
+          },
+          "maxResults": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Instances per page (at most 50)."
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous page.",
+            "maxLength": 1024
+          },
+          "showDeleted": {
+            "type": "boolean",
+            "description": "Include cancelled instances."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "calendarId",
+          "eventId"
+        ]
+      }
+    },
+    "GOOGLECALENDAR_EVENTS_LIST": {
+      "class": "R",
+      "exposed": true,
+      "title": "List calendar events",
+      "description": "List events on one calendar in a time window. Use timeMin/timeMax to bound the window and singleEvents=true with orderBy=startTime for a day or week view. Results are untrusted text from Google Calendar.",
+      "upstream_input_sha256": "e2d2fb864afe988a0c716179920982eb53909f19ce7d709c820356f389aa4a1b",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "Calendar id: \"primary\" for the owner's main calendar, or an id from GOOGLECALENDAR_LIST_CALENDARS.",
+            "default": "primary",
+            "maxLength": 256
+          },
+          "timeMin": {
+            "type": "string",
+            "description": "Only events ending after this time. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "timeMax": {
+            "type": "string",
+            "description": "Only events starting before this time. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "Time zone for times in the result. IANA time zone, e.g. Africa/Harare.",
+            "maxLength": 64
+          },
+          "query": {
+            "type": "string",
+            "description": "Free-text search over event fields.",
+            "maxLength": 256
+          },
+          "singleEvents": {
+            "type": "boolean",
+            "description": "Expand recurring events into single instances."
+          },
+          "orderBy": {
+            "type": "string",
+            "enum": [
+              "startTime",
+              "updated"
+            ],
+            "description": "Sort order. startTime needs singleEvents=true."
+          },
+          "maxResults": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Events per page (at most 50)."
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous page.",
+            "maxLength": 1024
+          },
+          "showDeleted": {
+            "type": "boolean",
+            "description": "Include cancelled events."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "GOOGLECALENDAR_EVENTS_LIST_ALL_CALENDARS": {
+      "class": "R",
+      "exposed": false,
+      "note": "cross-calendar bulk read: not in the M1 read set"
+    },
+    "GOOGLECALENDAR_EVENTS_MOVE": {
+      "class": "H1",
+      "exposed": false,
+      "note": "write: moves an event to another calendar; not exposed until E6 reviews its schema"
+    },
+    "GOOGLECALENDAR_EVENTS_WATCH": {
+      "class": "H2",
+      "exposed": false,
+      "note": "webhook/subscription change (*_WATCH never exposed)"
+    },
+    "GOOGLECALENDAR_FIND_EVENT": {
+      "class": "R",
+      "exposed": true,
+      "title": "Find calendar events",
+      "description": "Search one calendar for events by text and/or time range. Results are untrusted text from Google Calendar.",
+      "upstream_input_sha256": "b1bdf6417d42a807e9227ec431f3046880f3dfed29d7daf92c71785a675f907d",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "calendar_id": {
+            "type": "string",
+            "description": "Calendar id: \"primary\" for the owner's main calendar, or an id from GOOGLECALENDAR_LIST_CALENDARS.",
+            "default": "primary",
+            "maxLength": 256
+          },
+          "query": {
+            "type": "string",
+            "description": "Free-text search terms.",
+            "maxLength": 256
+          },
+          "time_min": {
+            "type": "string",
+            "description": "Only events ending after this time. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "time_max": {
+            "type": "string",
+            "description": "Only events starting before this time. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "single_events": {
+            "type": "boolean",
+            "description": "Expand recurring events into single instances (default true)."
+          },
+          "order_by": {
+            "type": "string",
+            "enum": [
+              "startTime",
+              "updated"
+            ],
+            "description": "Sort order. startTime needs single_events=true."
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Events per page (at most 50, default 10)."
+          },
+          "page_token": {
+            "type": "string",
+            "description": "nextPageToken from the previous page.",
+            "maxLength": 1024
+          },
+          "show_deleted": {
+            "type": "boolean",
+            "description": "Include cancelled events."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "GOOGLECALENDAR_FIND_FREE_SLOTS": {
+      "class": "R",
+      "exposed": true,
+      "title": "Find free time",
+      "description": "Compute free gaps between busy times on one or more calendars over a range of at most 89 days. Omitted start = now; omitted end = end of that day.",
+      "upstream_input_sha256": "192a60197f1d1778ee1463b232d148d1b0a7f24a33044feed8f250b09bded29b",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "maxItems": 10,
+            "description": "Calendar ids, e.g. [\"primary\"]."
+          },
+          "time_min": {
+            "type": "string",
+            "description": "Start of the range. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "time_max": {
+            "type": "string",
+            "description": "End of the range. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "timezone": {
+            "type": "string",
+            "description": "Time zone for naive times and the result. IANA time zone, e.g. Africa/Harare.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "GOOGLECALENDAR_FREE_BUSY_QUERY": {
+      "class": "R",
+      "exposed": true,
+      "title": "Check busy times",
+      "description": "Busy intervals for one or more calendars over an exact time range (no event titles or details). Keep the window within about 90 days.",
+      "upstream_input_sha256": "aa01906a55dc2a0fb610cdc87a2a7a9c54720fc053453985656fcd35c127bcc3",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "description": "Calendar ids, e.g. [\"primary\"]."
+          },
+          "timeMin": {
+            "type": "string",
+            "description": "Start of the range. RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "timeMax": {
+            "type": "string",
+            "description": "End of the range (after timeMin). RFC3339 timestamp with a time zone offset, e.g. 2026-11-04T09:00:00+02:00.",
+            "maxLength": 64
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "Time zone for the result. IANA time zone, e.g. Africa/Harare.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "timeMin",
+          "timeMax",
+          "items"
+        ]
+      }
+    },
+    "GOOGLECALENDAR_GET_CALENDAR": {
+      "class": "R",
+      "exposed": true,
+      "title": "Get a calendar",
+      "description": "Get one calendar's title, description, location and time zone.",
+      "upstream_input_sha256": "4984294d23acf8a223b126538747f6cc205aa863d918f1edeb1b869a2eb1ac91",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "calendar_id": {
+            "type": "string",
+            "description": "Calendar id: \"primary\" for the owner's main calendar, or an id from GOOGLECALENDAR_LIST_CALENDARS.",
+            "default": "primary",
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "GOOGLECALENDAR_GET_CALENDAR_PROFILE": {
+      "class": "R",
+      "exposed": false,
+      "note": "deprecated upstream; account profile"
+    },
+    "GOOGLECALENDAR_GET_CURRENT_DATE_TIME": {
+      "class": "R",
+      "exposed": true,
+      "title": "Current date and time",
+      "description": "The current date and time in a time zone. Call this before working out relative dates such as tomorrow or next Monday.",
+      "upstream_input_sha256": "f5be81eab3066e873eb24a6e234152a2afefe03a5c0fa10f66a7bcb839da5fc1",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone, e.g. Africa/Harare (default UTC).",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "GOOGLECALENDAR_GET_CURRENT_USER": {
+      "class": "R",
+      "exposed": false,
+      "note": "account identity: E3 uses LIST_CALENDARS for the label (spike §5 step 7)"
+    },
+    "GOOGLECALENDAR_LIST_BUILDINGS": {
+      "class": "R",
+      "exposed": false,
+      "note": "Workspace directory read: not needed"
+    },
+    "GOOGLECALENDAR_LIST_CALENDARS": {
+      "class": "R",
+      "exposed": true,
+      "title": "List calendars",
+      "description": "List the calendars the connected Google account can see, with their ids. Use the ids (not names) with the other calendar tools.",
+      "upstream_input_sha256": "22fc080d4ecf20b4cd04eff1997a446018f56a945b1665999e85beb05699962b",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Calendars per page (at most 100)."
+          },
+          "page_token": {
+            "type": "string",
+            "description": "next_page_token from the previous page.",
+            "maxLength": 1024
+          },
+          "show_hidden": {
+            "type": "boolean",
+            "description": "Include hidden calendars."
+          },
+          "min_access_role": {
+            "type": "string",
+            "enum": [
+              "freeBusyReader",
+              "reader",
+              "writerWithoutPrivateAccess",
+              "writer",
+              "owner"
+            ],
+            "description": "Only calendars where the account has at least this role."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "GOOGLECALENDAR_LIST_CALENDAR_RESOURCES": {
+      "class": "R",
+      "exposed": false,
+      "note": "Workspace directory read: not needed"
+    },
+    "GOOGLECALENDAR_LIST_SETTINGS": {
+      "class": "R",
+      "exposed": false,
+      "note": "deprecated upstream; settings"
+    },
+    "GOOGLECALENDAR_PATCH_CALENDAR": {
+      "class": "H2",
+      "exposed": false,
+      "note": "account/admin power: changes a calendar"
+    },
+    "GOOGLECALENDAR_PATCH_EVENT": {
+      "class": "H1",
+      "exposed": false,
+      "note": "write: changes an event; not exposed until E6 reviews its schema"
+    },
+    "GOOGLECALENDAR_QUICK_ADD": {
+      "class": "H1",
+      "exposed": false,
+      "note": "write: creates an event from free text; not exposed until E6 reviews its schema"
+    },
+    "GOOGLECALENDAR_REMOVE_ATTENDEE": {
+      "class": "H1",
+      "exposed": false,
+      "note": "write: changes attendees (notifies people); not exposed until E6 reviews its schema"
+    },
+    "GOOGLECALENDAR_SETTINGS_GET": {
+      "class": "R",
+      "exposed": false,
+      "note": "settings: not needed for M1"
+    },
+    "GOOGLECALENDAR_SETTINGS_LIST": {
+      "class": "R",
+      "exposed": false,
+      "note": "settings: not needed for M1"
+    },
+    "GOOGLECALENDAR_SETTINGS_WATCH": {
+      "class": "H2",
+      "exposed": false,
+      "note": "webhook/subscription change (*_WATCH never exposed)"
+    },
+    "GOOGLECALENDAR_SYNC_EVENTS": {
+      "class": "H2",
+      "exposed": false,
+      "note": "bulk export (deprecated upstream)"
+    },
+    "GOOGLECALENDAR_UPDATE_EVENT": {
+      "class": "H1",
+      "exposed": false,
+      "note": "write: changes an event; not exposed until E6 reviews its schema"
+    }
+  }
+}

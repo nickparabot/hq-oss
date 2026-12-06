@@ -110,6 +110,23 @@ def test_ticket_limiter_is_idempotent_and_scoped_to_devices(hermes_home):
     sockets.ticket_limiter.reset()
 
 
+def test_tickets_fail_closed_when_the_wall_could_not_be_installed(hermes_home):
+    """M-4: an install failure must refuse hq-device tickets, not mint them unchecked."""
+    from fastapi import HTTPException
+
+    from hermes_cli.dashboard_auth import ws_tickets
+
+    assert sockets.install_ticket_limiter()
+    sockets.mark_metering_unavailable("install_failed")
+    try:
+        with pytest.raises(HTTPException) as refused:
+            ws_tickets.mint_ticket(user_id="hq-device:d_x", provider="hq-device")
+        assert refused.value.status_code == 503
+        ws_tickets.mint_ticket(user_id="kuda", provider="basic")  # only hq devices are affected
+    finally:
+        sockets._WALL["unavailable"] = ""
+
+
 def test_ticket_limiter_forwards_core_kwargs(hermes_home):
     """``POST /api/auth/ws-ticket`` calls ``mint_ticket(..., issuer=...)`` at v0.23.1 and core
     resolves ``mint_ticket`` at call time, so a wrapper that drops the keyword 500s the whole
@@ -134,3 +151,47 @@ def test_sliding_window():
     assert lim.allow("k") and lim.allow("k") and not lim.allow("k")
     now[0] = 60.0
     assert lim.allow("k")
+
+
+def test_ticket_wall_is_attached_after_the_wrapper_and_stops_only_staff(hermes_home, store):
+    """P2: ``_enable`` installs the wrapper first, then ``_register_metering`` attaches the wall.
+
+    A staff seat over the allowance is refused with an explainable 402 before a socket exists; an
+    owner seat over the allowance still gets a ticket (it degrades to the cheaper model instead).
+    """
+    from fastapi import HTTPException
+    from hermes_cli.dashboard_auth import ws_tickets
+    from hq.hq_connector import metering
+
+    for device_id, role in (("d_staff", "staff"), ("d_owner", "owner")):
+        with store._conn(write=True) as conn:
+            conn.execute(
+                "INSERT INTO devices (id, label, profile, jwk_x, jwk_y, thumbprint, status, created_at,"
+                " role, visa_org) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (device_id, device_id, "default", "x", "y", f"t_{device_id}", "active", int(time.time()),
+                 role, "org_acme"))
+    with store._conn(write=True) as conn:
+        conn.execute("INSERT INTO usage_daily (org_id, day, sessions, messages, input_tokens, output_tokens,"
+                     " cache_read_tokens, cost_usd) VALUES ('org_acme', ?, 1, 4, 2_000_000, 0, 0, 3.0)",
+                     (metering.utc_day(),))
+        metering.set_budget(conn, "org_acme", token_allowance=1_000_000)
+
+    sockets.ticket_limiter.reset()
+    sockets._WALL["wall"] = None
+    try:
+        assert sockets.install_ticket_limiter()                      # wrapping alone changes nothing
+        ws_tickets.mint_ticket(user_id="hq-device:d_owner", provider="hq-device")
+        ws_tickets._reset_for_tests()
+
+        wall = metering.Wall(store, cache_s=0)
+        assert sockets.install_ticket_limiter(wall)                  # attach the wall afterwards
+        sockets.ticket_limiter.reset()
+        with pytest.raises(HTTPException) as stop:
+            ws_tickets.mint_ticket(user_id="hq-device:d_staff", provider="hq-device")
+        assert stop.value.status_code == 402
+        assert "allowance" in stop.value.detail and "Staff seats are paused" in stop.value.detail
+        ws_tickets.mint_ticket(user_id="hq-device:d_owner", provider="hq-device")
+    finally:
+        sockets._WALL["wall"] = None
+        sockets.ticket_limiter.reset()
+        ws_tickets._reset_for_tests()

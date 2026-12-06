@@ -7,6 +7,7 @@
  * to args and result, reasoning collapsed. Tool results are clipped on the phone.
  */
 import type { LocalMedia } from '../media/model'
+import { chartFromToolArgs, isArtifactTool, type ChartArtifact } from './artifact'
 import { stripMentionNote, type MentionChip } from './mentions'
 import type { Autonomy } from './slash-policy'
 import { toolSummary } from './tool-summary'
@@ -65,7 +66,22 @@ export interface NoticeItem {
   tone: 'info' | 'error'
 }
 
-export type TranscriptItem = UserItem | AssistantItem | ToolItem | NoticeItem
+/**
+ * A typed block from the connector (v1: one kind, `chart`). The tool call's arguments ARE the
+ * block, so the phone has everything it needs the moment the call starts — no fetch, no socket, no
+ * second round trip. `fallback` is the connector's own text rendering, which every client that does
+ * not know the block shows (docs/protocol/chat-artifacts.md); the app keeps it for the "numbers"
+ * panel and for the case where the box refused the spec.
+ */
+export interface ArtifactItem {
+  kind: 'artifact'
+  id: string
+  artifact: ChartArtifact
+  fallback?: string
+  status: ToolStatus
+}
+
+export type TranscriptItem = UserItem | AssistantItem | ToolItem | NoticeItem | ArtifactItem
 
 export interface TodoEntry {
   id: string
@@ -240,6 +256,10 @@ function closeStreaming(state: TranscriptState, end: TurnEnd, error?: string): T
       changed = true
       return { ...item, status: 'error' as const }
     }
+    if (item.kind === 'artifact' && item.status === 'running' && end !== 'complete') {
+      changed = true
+      return { ...item, status: 'error' as const }
+    }
     if (item.kind === 'user' && item.sending) {
       changed = true
       return { ...item, sending: false }
@@ -293,6 +313,14 @@ export function applyEvent(state: TranscriptState, event: ChatEvent): Transcript
       // Text after a tool call starts a new bubble below it.
       const closed = state.items.map((i) => (i.kind === 'assistant' && i.streaming && !i.text && !i.reasoning ? null : i)).filter(Boolean) as TranscriptItem[]
       const sealed = closed.map((i) => (i.kind === 'assistant' && i.streaming ? { ...i, streaming: false } : i))
+      // A typed block (chart): its arguments are the whole block, so it is drawable now. A spec the
+      // phone cannot read falls through to the ordinary tool row (the box's text rendering).
+      const artifact = isArtifactTool(name) ? chartFromToolArgs(args) : null
+      if (artifact) {
+        if (sealed.some((i) => i.kind === 'artifact' && i.id === id)) return { ...state, items: sealed, running: true, status: '' }
+        const item: ArtifactItem = { kind: 'artifact', id, artifact, status: 'running' }
+        return { ...state, items: [...sealed, item], running: true, status: '' }
+      }
       const existing = sealed.find((i) => i.kind === 'tool' && i.id === id)
       if (existing) return { ...state, items: sealed, running: true, status: '' }
       const item: ToolItem = { kind: 'tool', id, name, summary: toolSummary(name, args, str(p.context) || str(p.preview)), status: 'running', args, startedAt: Date.now() }
@@ -303,6 +331,20 @@ export function applyEvent(state: TranscriptState, event: ChatEvent): Transcript
       const name = str(p.name) || 'tool'
       const args = Object.keys(obj(p.args)).length ? obj(p.args) : undefined
       const failed = toolFailed(p)
+      if (isArtifactTool(name)) {
+        const known = chartFromToolArgs(args)
+        const prior = id ? (state.items.find((i) => i.kind === 'artifact' && i.id === id) as ArtifactItem | undefined) : undefined
+        const artifact = prior?.artifact ?? known
+        // A refused spec the phone had already drawn is replaced by its text (never bars the box
+        // did not accept); a refusal with nothing drawn stays an ordinary tool row, with the reason.
+        if (artifact && (!failed || prior)) {
+          const text = failed ? '' : resultText(p)
+          const done: ArtifactItem = { kind: 'artifact', id: prior?.id ?? (id || localId('t')), artifact, status: failed ? 'error' : 'done', ...(text ? { fallback: text } : {}) }
+          const items = prior ? state.items.map((i) => (i === prior ? done : i)) : [...state.items, done]
+          const todos = Array.isArray(p.todos) ? parseTodos(p.todos) : state.todos
+          return { ...state, items, todos }
+        }
+      }
       const done: Partial<ToolItem> = { status: failed ? 'error' : 'done', result: resultText(p), durationS: num(p.duration_s) }
       let next = state
       if (id && state.items.some((i) => i.kind === 'tool' && i.id === id)) {
@@ -470,7 +512,14 @@ export function fromSnapshot(snapshot: ResumeSnapshot, prev: TranscriptState = e
     } else if (m.role === 'tool') {
       const name = str(m.name) || 'tool'
       const args = m.args && typeof m.args === 'object' ? m.args : undefined
-      items.push({ kind: 'tool', id: str(m.tool_call_id) || key, name, summary: toolSummary(name, args, str(m.context)), status: 'done', args })
+      const chart = isArtifactTool(name) ? chartFromToolArgs(args as Record<string, unknown> | undefined) : null
+      if (chart) {
+        // A chart from history re-renders with no socket at all: the block was the call's arguments.
+        const fallback = str(m.text)
+        items.push({ kind: 'artifact', id: str(m.tool_call_id) || key, artifact: chart, status: 'done', ...(fallback ? { fallback } : {}) })
+      } else {
+        items.push({ kind: 'tool', id: str(m.tool_call_id) || key, name, summary: toolSummary(name, args, str(m.context)), status: 'done', args })
+      }
     } else if (m.role === 'system' && str(m.text)) {
       items.push({ kind: 'notice', id: key, text: str(m.text), tone: 'info' })
     }

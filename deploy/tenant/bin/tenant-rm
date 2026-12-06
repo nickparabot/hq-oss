@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""tenant-rm: remove a tenant. Dry run unless --execute; never without a fresh backup.
+
+    deploy/tenant/bin/tenant-rm <slug> --confirm <slug> --backup-id <id from tenant-backup create> [--execute]
+
+Refuses (addendum 2 T-37) unless --confirm repeats the slug AND --backup-id names a backup of THIS
+tenant, made in the last 24 h, whose file still exists. With --execute it deletes, in order:
+the OpenRouter key (disable, then delete), the Coolify application with its volumes and networks,
+and the DNS record. The registry entry is kept as <slug>.removed-<ts>.json for the audit trail.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _tenantlib as L  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="tenant-rm")
+    ap.add_argument("slug")
+    ap.add_argument("--confirm", required=True)
+    ap.add_argument("--backup-id", required=True)
+    ap.add_argument("--execute", action="store_true")
+    a = ap.parse_args(argv)
+    t = L.load(a.slug)
+    if a.confirm != a.slug:
+        raise L.die("--confirm must repeat the slug exactly")
+    b = next((x for x in t.get("backups", []) if x["id"] == a.backup_id), None)
+    if not b or not Path(b["file"]).exists():
+        raise L.die("--backup-id is not a backup of this tenant (or its file is gone)")
+    age = dt.datetime.now(dt.timezone.utc) - dt.datetime.strptime(b["at"], "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+    if age > dt.timedelta(hours=24):
+        raise L.die("backup is older than 24 h; make a fresh one")
+    plan = []
+    if t.get("openrouter_key_hash"):
+        plan.append(("OpenRouter key", lambda: (L.orapi("PATCH", f"/{t['openrouter_key_hash']}", {"disabled": True}),
+                                                L.orapi("DELETE", f"/{t['openrouter_key_hash']}"))))
+    if t.get("app_uuid"):
+        plan.append((f"Coolify app {t['app_uuid']} + volumes + networks", lambda: L.capi_ok(
+            "DELETE", f"/applications/{t['app_uuid']}?delete_configurations=true&delete_volumes=true"
+                      f"&docker_cleanup=true&delete_connected_networks=true")))
+    if t.get("dns_record_id"):
+        plan.append((f"DNS A {t['host']}", lambda: L.cf("DELETE", f"/zones/{t['dns_zone_id']}/dns_records/{t['dns_record_id']}")))
+    for what, _ in plan:
+        print(("DELETE " if a.execute else "would delete ") + what)
+    if not a.execute:
+        print("dry run: add --execute to do it")
+        return 0
+    for what, fn in plan:
+        fn()
+        print(f"deleted {what}")
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    p = L.REGISTRY / f"{a.slug}.json"
+    p.rename(L.REGISTRY / f"{a.slug}.removed-{ts}.json")
+    return 0
+
+
+if __name__ == "__main__":
+    L.main_guard(main)()

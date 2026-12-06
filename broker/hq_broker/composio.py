@@ -12,10 +12,11 @@ Locked rules enforced here (HQ Connect E1 card, spike §2.3 and §12.4, SR-C4, S
   approval is answerable by its caller, replayable and not bound to a user (spike §12.4).
 - `input_required` from Composio is never relayed to a tenant: `execute` raises instead.
 - `user_id` is the opaque HMAC id (identity.derive_user_id). Nothing else identifies a tenant.
-- Every toolkit carries a pinned version (`YYYYMMDD_NN`, never "latest"). NOTE for E2: the v3.1
-  session-create schema has no version field (checked against the live OpenAPI on 2026-11-03), so
-  the pin is part of the broker's SessionSpec and config hash, gates the allow-list regeneration,
-  and must be applied where Composio accepts it (direct execute `version`, SDK `toolkit_versions`).
+- Every toolkit carries a pinned version (`YYYYMMDD_NN`, never "latest"). The v3.1 session-create
+  schema has no version field (live OpenAPI, 2026-11-03), so the pin is enforced on read-back
+  instead: after create, the session's own tool list must be exactly the allow-list, each tool at
+  the pinned version, each upstream schema hash equal to the reviewed one (verify_session_tools).
+  Any drift destroys the session and the call is refused (E2).
 - Session config is read back after create and compared (SR-C9 v1.1); a mismatch is fatal.
 """
 
@@ -36,6 +37,18 @@ TOOL_RE = re.compile(r"[A-Z][A-Z0-9_]{1,127}")
 
 class ComposioError(Exception):
     """A Composio call failed. Messages never carry keys, headers or response bodies."""
+
+    status: int | None = None
+
+
+class ComposioHttpError(ComposioError):
+    """A non-2xx answer. `status` is the HTTP status; the message is status + Composio's error
+    code at most (never a body, a header or an id we were sent)."""
+
+    def __init__(self, status: int, code: str = "") -> None:
+        super().__init__(f"composio http {status}" + (f" {code}" if code else ""))
+        self.status = status
+        self.code = code
 
 
 class ApprovalRequested(ComposioError):
@@ -160,10 +173,61 @@ def verify_session_config(spec: SessionSpec, config: Mapping[str, Any]) -> None:
         raise SessionConfigMismatch("session config mismatch: " + ", ".join(sorted(problems)))
 
 
+class SessionGone(ComposioError):
+    """Composio no longer knows the session (expired or deleted). The broker makes a new one."""
+
+
+class ToolFailed(ComposioError):
+    """The tool ran and failed (`result_type: failed`). `provider_message` is untrusted provider
+    text: it may go to the agent, wrapped (SR-C18), and never into a log."""
+
+    def __init__(self, provider_message: str = "") -> None:
+        super().__init__("tool failed")
+        self.provider_message = provider_message
+
+
+class ToolBlocked(ComposioError):
+    """A Composio session hook blocked the call. We set no hooks, so this is drift."""
+
+
 @dataclass(frozen=True)
 class SessionInfo:
     session_id: str  # trs_... broker-side only
     config: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class SessionTool:
+    """One tool as a session actually exposes it (GET /tool_router/session/{id}/tools)."""
+
+    slug: str
+    version: str
+    input_sha256: str  # canonical_sha256(input_parameters), same as bin/catalog-regen
+
+
+def canonical_sha256(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def verify_session_tools(spec: SessionSpec, tools: list[SessionTool],
+                         expected_sha256: Mapping[str, str]) -> None:
+    """The session's real tool set equals the allow-list, every tool is at the pinned version, and
+    its upstream schema is the one we reviewed (SR-C9, SR-C19, BR-8b). The v3.1 session API takes
+    no version, so this read-back is where the pin is enforced: drift fails closed."""
+    problems = []
+    got = {t.slug: t for t in tools}
+    want = set(spec.allowed_tools())
+    if set(got) != want:
+        problems.append("tool set")
+    versions = {slug: p.version for p in spec.toolkits.values() for slug in p.tools}
+    for slug, t in got.items():
+        if slug in versions and t.version != versions[slug]:
+            problems.append(f"{slug} version")
+        if slug in expected_sha256 and t.input_sha256 != expected_sha256[slug]:
+            problems.append(f"{slug} schema")
+    if problems:
+        raise SessionConfigMismatch("session tools mismatch: " + ", ".join(sorted(problems)))
 
 
 @dataclass(frozen=True)
@@ -183,13 +247,21 @@ class AccountInfo:
 
 
 class ComposioClient(Protocol):
-    """The calls the broker makes. Implementations: tests/fakes.py (all tests), E2 real HTTP."""
+    """The calls the broker makes. Implementations: tests/fakes.py (all tests),
+    composio_http.HttpComposio (production)."""
 
     def create_session(self, spec: SessionSpec) -> SessionInfo: ...
 
     def get_session(self, session_id: str) -> SessionInfo: ...
 
-    def execute(self, session_id: str, tool_slug: str, arguments: Mapping[str, Any]) -> Any: ...
+    def delete_session(self, session_id: str) -> None: ...
+
+    def list_session_tools(self, session_id: str) -> list[SessionTool]: ...
+
+    def execute(self, session_id: str, tool_slug: str, arguments: Mapping[str, Any]) -> Any:
+        """The `data` of a completed call. Raises ToolFailed, ApprovalRequested (never relayed),
+        ToolBlocked, SessionGone or ComposioError."""
+        ...
 
     def link(self, user_id: str, auth_config_id: str) -> LinkResult: ...
 
@@ -199,9 +271,30 @@ class ComposioClient(Protocol):
 
     def delete_account(self, connected_account_id: str) -> None: ...
 
+    # E3 (connect flow). `find_account` is how the broker proves ownership: Composio's single-
+    # account GET no longer returns `user_id` (deprecated in the v3.1 OpenAPI, 2026-11-03: "you
+    # will only be able to read via userId"), so the broker lists with BOTH filters,
+    # `user_ids=<uid>&connected_account_ids=<ca>`, and a miss means "not this tenant's account".
 
-def open_session(client: ComposioClient, spec: SessionSpec) -> SessionInfo:
-    """Create a session and refuse it unless the stored config is exactly what we asked for."""
+    def find_account(self, user_id: str, connected_account_id: str) -> AccountInfo | None: ...
+
+    def revoke_account(self, connected_account_id: str) -> bool: ...
+
+
+def open_session(client: ComposioClient, spec: SessionSpec,
+                 expected_sha256: Mapping[str, str] | None = None) -> SessionInfo:
+    """Create a session and refuse it unless the stored config is exactly what we asked for and,
+    when `expected_sha256` is given, its real tools are the pinned, reviewed ones. A refused session
+    is deleted at Composio (best effort) and never stored (spec AC-68: destroyed, call refused)."""
     info = client.create_session(spec)
-    verify_session_config(spec, info.config)
+    try:
+        verify_session_config(spec, info.config)
+        if expected_sha256 is not None:
+            verify_session_tools(spec, client.list_session_tools(info.session_id), expected_sha256)
+    except SessionConfigMismatch:
+        try:
+            client.delete_session(info.session_id)
+        except ComposioError:
+            pass
+        raise
     return info

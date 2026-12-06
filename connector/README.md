@@ -9,10 +9,14 @@ A Hermes user plugin (`hermes >=0.23.1,<0.24`) that serves the HQ mobile app. It
   route `POST /api/plugins/hq/pair/redeem`, with operator confirmation;
 * **Muchiround Visa pairing** (HQ D11 C-V2, off unless `hq.visa.enabled`): the token routes
   `POST /api/plugins/hq/pair/visa/challenge` and `POST /api/plugins/hq/pair/visa` verify the phone's
-  Visa tokens offline against a static JWKS file and create a PENDING device with a role (owner,
-  staff, viewer). The first owner phone is confirmed by ops (`hermes hq devices confirm`); every other
-  phone by an owner phone's Class 3 approval-key signature (`POST devices/{id}/confirm-by-owner`).
-  Roles are enforced on the connector's own routes only; Hermes routes need SR-8 (pairing.md 10.6);
+  Visa tokens offline against a static JWKS file and create a device with a role (owner, staff,
+  viewer). The **first owner phone** of a tenant whose org MFA is ops-attested
+  (`hq.visa.first_owner_auto_adopt: true` + a recorded `first_owner_mfa_attested_at`) is created
+  **active** in that request (SR-43 / PO-1, `approved_by: visa:first-owner`); every other phone is
+  created pending — an owner phone's Class 3 approval-key signature
+  (`POST devices/{id}/confirm-by-owner`), or, on a tenant with no attestation, ops
+  (`hermes hq devices confirm`, the fallback). Roles are enforced on the connector's own routes only;
+  Hermes routes need SR-8 (pairing.md 10.6);
 * the **device table**: SQLite at `$HERMES_HOME/hq/hq.db` (directory 0700, file 0600), plus an
   allowlisted audit log at `$HERMES_HOME/hq/audit.log`;
 * the **`hermes hq` CLI**: `pair`, `devices [revoke|confirm|rename]` and `doctor`;

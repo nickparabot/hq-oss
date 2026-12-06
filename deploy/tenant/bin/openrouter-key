@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""openrouter-key: per-tenant OpenRouter key on the OpenRouter Management API.
+
+    deploy/tenant/bin/openrouter-key create  <slug> [--limit 10] [--reset monthly] [--name hq-<slug>]
+    deploy/tenant/bin/openrouter-key usage   <slug>
+    deploy/tenant/bin/openrouter-key limit   <slug> <usd> [--reset daily|weekly|monthly]
+    deploy/tenant/bin/openrouter-key disable <slug> | enable <slug>
+    deploy/tenant/bin/openrouter-key delete  <slug> --confirm <slug>
+    deploy/tenant/bin/openrouter-key zdr     <slug> --model <vendor/model> [--providers a,b]
+    deploy/tenant/bin/openrouter-key zdr-check <slug>
+
+`zdr` (Legal C-6) creates or updates the guardrail `hq-zdr-<slug>`: zero data retention enforced for
+EVERY model group (enforce_zdr_anthropic/openai/google/xai/other), the key's model as the only allowed
+model (and optionally the only allowed providers), the same USD limit; then assigns the tenant's key
+to it (a key holds at most one guardrail). It refuses a model with no endpoint on OpenRouter's ZDR
+list (GET /api/v1/endpoints/zdr). Providers that keep no data cannot train on it, so ZDR also gives
+no-training routing. `zdr-check` re-reads the guardrail and the assignment and exits 1 on any gap.
+Guardrails API: https://openrouter.ai/docs/guides/features/guardrails and .../features/zdr
+(accessed 2026-10-31).
+
+The management key is read from ~/.config/openrouter/management-key (0600). No other OpenRouter
+key on this host is ever used. `create` takes the plaintext key from the OpenRouter response
+(returned ONCE) and puts it straight into the tenant's Coolify env OPENROUTER_API_KEY, runtime-only
+and shown-once. It is never printed, logged or written to disk; only the key HASH is kept in the
+tenant registry. Rotation = create a new key (old one deleted after the new one is live).
+API: POST/GET/PATCH/DELETE https://openrouter.ai/api/v1/keys[/{hash}]
+(https://openrouter.ai/docs/guides/overview/auth/management-api-keys, accessed 2026-10-31).
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _tenantlib as L  # noqa: E402
+
+SAFE_FIELDS = ("name", "label", "hash", "disabled", "limit", "limit_remaining", "limit_reset",
+               "include_byok_in_limit", "usage", "usage_daily", "usage_weekly", "usage_monthly",
+               "created_at", "updated_at", "expires_at")
+
+
+def safe(d: dict) -> dict:
+    return {k: d.get(k) for k in SAFE_FIELDS if k in d}
+
+
+ZDR_FIELDS = ("enforce_zdr_anthropic", "enforce_zdr_openai", "enforce_zdr_google", "enforce_zdr_xai",
+              "enforce_zdr_other")
+
+
+def zdr_endpoints(model: str) -> list[dict]:
+    rows = L.orv1("GET", "/endpoints/zdr")
+    rows = rows.get("data", rows) if isinstance(rows, dict) else rows
+    return [e for e in rows if isinstance(e, dict) and e.get("model_id") == model]
+
+
+def zdr(t: dict, key_hash: str, model: str, providers: list[str]) -> int:
+    eps = zdr_endpoints(model)
+    if not eps:
+        raise L.die(f"{model} has no endpoint on OpenRouter's ZDR list; pick another model")
+    tags = sorted({str(e.get("tag", "")).split("/")[0] for e in eps})
+    if providers and not set(providers) <= set(tags):
+        raise L.die(f"providers {sorted(set(providers) - set(tags))} have no ZDR endpoint for {model}; ZDR ones: {tags}")
+    key = L.orapi("GET", f"/{key_hash}").get("data", {})
+    body = {"name": f"hq-zdr-{t['slug']}"[:60],
+            "description": f"HQ tenant {t['slug']}: ZDR for every model group, one model (Legal C-6)",
+            **{f: True for f in ZDR_FIELDS},
+            "allowed_models": [model], "allowed_providers": providers or None,
+            "limit_usd": key.get("limit"), "reset_interval": key.get("limit_reset") or "monthly"}
+    gid = t.get("openrouter_guardrail_id")
+    if gid:
+        g = L.orv1("PATCH", f"/guardrails/{gid}", body)
+    else:
+        found = [g for g in (L.orv1("GET", "/guardrails").get("data") or []) if g.get("name") == body["name"]]
+        g = L.orv1("PATCH", f"/guardrails/{found[0]['id']}", body) if found else L.orv1("POST", "/guardrails", body)
+    g = g.get("data", g)
+    t["openrouter_guardrail_id"], t["openrouter_model"] = g["id"], model
+    L.save(t)
+    L.orv1("POST", f"/guardrails/{g['id']}/assignments/keys", {"key_hashes": [key_hash]})
+    problems = zdr_check(t, key_hash)
+    if problems:
+        raise L.die(f"guardrail written but check failed: {problems}")
+    print(f"guardrail {body['name']} ({g['id']}): ZDR on all 5 model groups, model {model}, "
+          f"providers {providers or 'any ZDR'}; key {key_hash[:12]}... assigned. ZDR endpoints: {tags}")
+    return 0
+
+
+def same_model(allowed, model) -> bool:
+    """OpenRouter stores the canonical (dated) slug: `google/gemini-3.6-flash` comes back as
+    `google/gemini-3.6-flash-20260721` (seen 2026-10-31). Accept exactly one entry that is the alias
+    or a dated snapshot of it; anything else (a second model, another family) is a gap."""
+    if not model or not isinstance(allowed, list) or len(allowed) != 1:
+        return False
+    a = str(allowed[0])
+    return a == model or re.fullmatch(re.escape(model) + r"-\d{8}", a) is not None
+
+
+def zdr_check(t: dict, key_hash: str) -> list[str]:
+    gid = t.get("openrouter_guardrail_id")
+    if not gid:
+        return ["no guardrail recorded for this tenant (run: openrouter-key zdr)"]
+    g = L.orv1("GET", f"/guardrails/{gid}")
+    g = g.get("data", g)
+    problems = [f"{f} is not true" for f in ZDR_FIELDS if g.get(f) is not True]
+    if not same_model(g.get("allowed_models"), t.get("openrouter_model")):
+        problems.append(f"allowed_models is {g.get('allowed_models')}, expected [{t.get('openrouter_model')}]")
+    asg = L.orv1("GET", f"/guardrails/{gid}/assignments/keys")
+    asg = asg.get("data", asg) if isinstance(asg, dict) else asg
+    if not any(isinstance(x, dict) and key_hash in (x.get("key_hash"), x.get("hash")) for x in (asg or [])):
+        problems.append("tenant key is not assigned to the guardrail")
+    if t.get("openrouter_model") and not zdr_endpoints(t["openrouter_model"]):
+        problems.append(f"{t['openrouter_model']} is no longer on the ZDR endpoint list")
+    return problems
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="openrouter-key")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("create"); c.add_argument("slug")
+    c.add_argument("--limit", type=float, default=10.0)
+    c.add_argument("--reset", choices=("daily", "weekly", "monthly"), default="monthly")
+    c.add_argument("--name")
+    c.add_argument("--replace", action="store_true", help="rotate: create a new key, then delete the old one")
+    for n in ("usage", "disable", "enable"):
+        sub.add_parser(n).add_argument("slug")
+    lp = sub.add_parser("limit"); lp.add_argument("slug"); lp.add_argument("usd", type=float)
+    lp.add_argument("--reset", choices=("daily", "weekly", "monthly"))
+    dp = sub.add_parser("delete"); dp.add_argument("slug"); dp.add_argument("--confirm", required=True)
+    zp = sub.add_parser("zdr"); zp.add_argument("slug"); zp.add_argument("--model", required=True)
+    zp.add_argument("--providers", default="", help="comma-separated provider slugs to allow (optional)")
+    sub.add_parser("zdr-check").add_argument("slug")
+    a = ap.parse_args(argv)
+    t = L.load(a.slug)
+    h = t.get("openrouter_key_hash")
+
+    if a.cmd == "create":
+        if h and not a.replace:
+            raise L.die(f"tenant already has key {h[:12]}...; use --replace to rotate")
+        if not (0 < a.limit <= 50):
+            raise L.die("--limit must be 0 < USD <= 50 (raise the cap in a PR, not on the command line)")
+        name = a.name or f"hq-{a.slug}"
+        resp = L.orapi("POST", "", {"name": name, "limit": a.limit, "limit_reset": a.reset,
+                                     "include_byok_in_limit": True})
+        key = resp.get("key") if isinstance(resp, dict) else None
+        data = resp.get("data", {}) if isinstance(resp, dict) else {}
+        new_hash = data.get("hash")
+        if not key or not new_hash:
+            raise L.die("OpenRouter create returned no key/hash; nothing stored")
+        try:
+            L.set_envs(t["app_uuid"], {"OPENROUTER_API_KEY": key}, shown_once=frozenset({"OPENROUTER_API_KEY"}))
+        except BaseException:
+            L.orapi("DELETE", f"/{new_hash}")  # never leave an orphan key that nobody can see
+            raise
+        finally:
+            key = None  # noqa: F841  (drop the only reference)
+        old = h
+        t["openrouter_key_hash"], t["openrouter_key_name"] = new_hash, name
+        L.save(t)
+        if old and a.replace:
+            L.orapi("DELETE", f"/{old}")
+        print(f"created {name} (hash {new_hash[:12]}..., limit US${a.limit:g} {a.reset}); "
+              f"key stored only in Coolify env OPENROUTER_API_KEY (runtime-only, shown-once). "
+              f"Restart/redeploy the tenant to load it.")
+        return 0
+    if not h:
+        raise L.die("tenant has no OpenRouter key in the registry")
+    if a.cmd == "zdr":
+        return zdr(t, h, a.model, [p.strip() for p in a.providers.split(",") if p.strip()])
+    if a.cmd == "zdr-check":
+        problems = zdr_check(t, h)
+        L.out({"guardrail": t.get("openrouter_guardrail_id"), "model": t.get("openrouter_model"),
+               "problems": problems})
+        return 1 if problems else 0
+    if a.cmd == "usage":
+        L.out(safe(L.orapi("GET", f"/{h}").get("data", {})))
+    elif a.cmd == "limit":
+        body = {"limit": a.usd}
+        if a.reset:
+            body["limit_reset"] = a.reset
+        L.out(safe(L.orapi("PATCH", f"/{h}", body).get("data", {})))
+    elif a.cmd in ("disable", "enable"):
+        L.out(safe(L.orapi("PATCH", f"/{h}", {"disabled": a.cmd == "disable"}).get("data", {})))
+    elif a.cmd == "delete":
+        if a.confirm != a.slug:
+            raise L.die("--confirm must repeat the slug")
+        L.orapi("DELETE", f"/{h}")
+        t.pop("openrouter_key_hash", None)
+        L.save(t)
+        print(f"deleted key {h[:12]}...; the tenant's OPENROUTER_API_KEY env is now dead (remove it in Coolify)")
+    return 0
+
+
+if __name__ == "__main__":
+    L.main_guard(main)()

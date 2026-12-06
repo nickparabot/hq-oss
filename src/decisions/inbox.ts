@@ -13,10 +13,12 @@ import { b64urlEncode, sha256, utf8 } from '../pairing/bytes'
 import type { NeedsInputItem } from './kanban'
 import type { OpenQuestion } from './questions'
 import { questionKey, UNSIGNED_COPY } from './questions'
+import type { Offer } from '../offers/offer'
+import { evidenceLine, offerKey } from '../offers/offer'
 import type { RemoteItem } from '../push/wire'
 import { SnoozeBook, type Snooze } from './local'
 
-export type InboxSource = HeldKind | 'needs_input' | 'question'
+export type InboxSource = HeldKind | 'needs_input' | 'question' | 'offer'
 
 export interface InboxItem {
   /** Stable per backend: `req:<request id>` or `kanban:<board>:<task id>`. */
@@ -37,11 +39,15 @@ export interface InboxItem {
   kanban?: NeedsInputItem
   /** 1a: the parsed question behind a `question` item (no countdown: it never expires). */
   questionPayload?: OpenQuestion
+  /** Offer cards (spec §8.1): the parsed offer behind an `offer` item. */
+  offerPayload?: Offer
 }
 
 export interface InboxView {
   high: InboxItem[]
   other: InboxItem[]
+  /** Offer cards, newest first (spec §2.2). Never in `high`, never in `other`, never counted. */
+  offers: InboxItem[]
   snoozed: number
 }
 
@@ -110,10 +116,29 @@ export function questionItem(q: OpenQuestion): InboxItem {
   }
 }
 
+/**
+ * Offer cards (spec §8.1). Tier `O` on purpose: never T1, never T0 — so no `if (tier === 'T1')`
+ * can catch an offer by accident (O-13). The row is the ask; the detail holds the why and evidence.
+ */
+export function offerItem(o: Offer): InboxItem {
+  return {
+    key: offerKey(o.id),
+    source: 'offer',
+    tier: 'O',
+    question: o.ask,
+    context: [o.profile ? `@${o.profile}` : '', evidenceLine(o)].filter(Boolean).join(' · '),
+    at: o.createdAt,
+    version: version([o.ask, o.why, o.state, o.snoozeCount]),
+    recommended: null,
+    offerPayload: o
+  }
+}
+
 export function buildInbox(input: {
   requests: readonly HeldRequest[]
   kanban: readonly NeedsInputItem[]
   questions?: readonly OpenQuestion[]
+  offers?: readonly Offer[]
   sessionTitles: ReadonlyMap<string, string>
   snoozes: Record<string, Snooze>
   now: number
@@ -123,6 +148,9 @@ export function buildInbox(input: {
     ...input.kanban.map(kanbanItem),
     ...(input.questions ?? []).map(questionItem)
   ]
+  // An offer is not "waiting" and never enters the T1 count or the badge (spec O-1, O-12): it is
+  // its own group, newest first.
+  const offerItems = (input.offers ?? []).map(offerItem).filter((i) => i.offerPayload?.state === 'open' || i.offerPayload?.state === 'snoozed')
   let snoozed = 0
   const visible = items.filter((i) => {
     const hide = SnoozeBook.hides(input.snoozes, i.key, i.version, input.now)
@@ -130,9 +158,11 @@ export function buildInbox(input: {
     return !hide
   })
   const byAge = (a: InboxItem, b: InboxItem) => a.at - b.at || a.key.localeCompare(b.key)
+  const newestFirst = (a: InboxItem, b: InboxItem) => b.at - a.at || a.key.localeCompare(b.key)
   return {
     high: visible.filter((i) => i.tier === 'T1').sort(byAge),
-    other: visible.filter((i) => i.tier !== 'T1').sort(byAge),
+    other: visible.filter((i) => i.tier !== 'T1' && i.tier !== 'O').sort(byAge),
+    offers: offerItems.sort(newestFirst),
     snoozed
   }
 }
@@ -158,7 +188,8 @@ export const SOURCE_LABEL: Record<InboxSource, string> = {
   secret: 'Secret',
   vault: 'Vault',
   needs_input: 'Kanban',
-  question: 'Question'
+  question: 'Question',
+  offer: 'Offer'
 }
 
 // ------------------------------------------------------------------ Inbox v1: every backend (AC-21)
@@ -180,6 +211,8 @@ export function remoteLabel(item: Pick<RemoteItem, 'kind'>): string {
       return 'Kanban'
     case 'question':
       return 'Question'
+    case 'offer':
+      return 'Offer'
     default:
       return 'Request'
   }
@@ -188,19 +221,23 @@ export function remoteLabel(item: Pick<RemoteItem, 'kind'>): string {
 /**
  * One list across backends: High risk (T1) first, then the rest; oldest first in each (AC-21).
  * The foreground backend's items come from its socket (`view`), every other backend's from its
- * REST inbox (`remotes`, keyed by local backend id).
+ * REST inbox (`remotes`, keyed by local backend id). Offer cards (tier `O`) are their own group,
+ * newest first (spec O-1): they never land in `high` or `other`, and never touch the badge.
  */
-export function combineInbox(view: InboxView, remotes: Readonly<Record<string, { items: readonly RemoteItem[] }>>): { high: InboxEntry[]; other: InboxEntry[] } {
+export function combineInbox(view: InboxView, remotes: Readonly<Record<string, { items: readonly RemoteItem[] }>>): { high: InboxEntry[]; other: InboxEntry[]; offers: InboxEntry[] } {
   const local = (items: InboxItem[]): InboxEntry[] => items.map((item) => ({ type: 'local', key: item.key, at: item.at, item }))
   const high = local(view.high)
   const other = local(view.other)
+  const offers = local(view.offers)
   for (const [backendId, r] of Object.entries(remotes)) {
     for (const item of r.items) {
       const entry: InboxEntry = { type: 'remote', key: `remote:${backendId}:${item.itemRef}`, at: item.at, backendId, item }
-      if (item.tier === 'T1') high.push(entry)
+      if (item.kind === 'offer' || item.tier === 'O') offers.push(entry)
+      else if (item.tier === 'T1') high.push(entry)
       else other.push(entry)
     }
   }
   const byAge = (a: InboxEntry, b: InboxEntry) => a.at - b.at || a.key.localeCompare(b.key)
-  return { high: high.sort(byAge), other: other.sort(byAge) }
+  const newestFirst = (a: InboxEntry, b: InboxEntry) => b.at - a.at || a.key.localeCompare(b.key)
+  return { high: high.sort(byAge), other: other.sort(byAge), offers: offers.sort(newestFirst) }
 }

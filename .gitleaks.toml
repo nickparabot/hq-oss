@@ -22,3 +22,9 @@ paths = [
   # depth (nested worktree, absolute prefix) is covered.
   '''(?:^|/)connector/hq/hq_connector/app_contract\.json$''',
 ]
+# P0 attribution spine: `hq.logto.secret_env` defaults to the *name* of an environment variable
+# (HQ_LOGTO_M2M_SECRET). generic-api-key sees `secret_env = "..."` and calls it a key; the value is
+# a variable name, and the actual secret is never in the tree.
+regexes = [
+  '''HQ_LOGTO_M2M_SECRET''',
+]

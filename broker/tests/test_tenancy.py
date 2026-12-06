@@ -23,6 +23,17 @@ from hq_broker.identity import new_id
 COVERED: dict[str, set[str]] = {
     "/v1/events": {"cursor"},
     "/v1/events/ack": {"event_id"},
+    # /mcp takes no tenant ids; its cases are in tests/test_mcp.py (allow-list per bearer, B's
+    # session/user_id never used with A's bearer, foreign decision ids are never inputs).
+    "/mcp": set(),
+    # E3 (cases at the end of this file; the full connect-flow abuse cases are test_connect.py)
+    "/v1/devices/enrol": set(),
+    "/v1/apps": set(),
+    "/v1/connect/start": set(),
+    "/v1/connections/{connection_id}/disconnect": {"connection_id"},
+    "/c/{ticket}": {"ticket"},
+    "/v/oauth": set(),
+    "/v/visa": set(),
 }
 
 COMPOSIO_LEAK = re.compile(rb"trs_|ca_[A-Za-z0-9]|ac_[A-Za-z0-9]|x-api-key|ak_[A-Za-z0-9]|whsec_")
@@ -183,3 +194,77 @@ def test_no_response_carries_composio_identifiers(broker, two_tenants):
         blob = raw + repr(headers).encode()
         assert not COMPOSIO_LEAK.search(blob), (path, s)
         assert not re.search(rb"hqcb_", blob), "a bearer was echoed"
+
+
+# -- E3 phone and tab routes (SR-C5, SR-C6, AC-6, AC-9) ------------------------------------------
+
+
+def _connect_a(cw):
+    from .connectkit import ORIGIN  # noqa: F401
+
+    pa = cw.owner_phone("salon-a")
+    s, body, _, _ = pa.call("POST", "/v1/connect/start", {"app": "googlecalendar"})
+    assert s == 201
+    cw.visa.browser_sub = "owner-salon-a"
+    cw.browser().go(body["start_url"])
+    t = cw.store.tenant("salon-a")
+    c = cw.cs.active_connection(t.tenant_id, "googlecalendar")
+    assert c is not None
+    return pa, c
+
+
+def test_e3_disconnect_of_other_tenants_connection_is_404_like_unknown(cw):
+    _, c = _connect_a(cw)
+    pb = cw.owner_phone("salon-b")
+    unknown = pb.call("POST", f"/v1/connections/{new_id('cn')}/disconnect", {})
+    got = pb.call("POST", f"/v1/connections/{c.connection_id}/disconnect", {})
+    assert_same_404(got, unknown)
+    # identity fields in the body change nothing
+    got = pb.call("POST", f"/v1/connections/{c.connection_id}/disconnect",
+                  {"tenant": "salon-a", "tenant_id": c.tenant_id})
+    assert_same_404(got, unknown)
+    assert cw.cs.active_connection(c.tenant_id, "googlecalendar").status == "on"
+    assert cw.composio.called("delete_account") == []
+
+
+def test_e3_apps_lists_only_the_callers_tenant(cw):
+    _, c = _connect_a(cw)
+    pb = cw.owner_phone("salon-b")
+    s, body, _, raw = pb.call("GET", "/v1/apps")
+    assert s == 200 and c.connection_id.encode() not in raw
+    assert {a["state"] for a in body["apps"]} == {"not_connected"}
+    assert not COMPOSIO_LEAK.search(raw)
+
+
+def test_e3_start_identity_fields_are_ignored(cw):
+    pb = cw.owner_phone("salon-b")
+    a = cw.store.tenant("salon-a")
+    s, body, _, _ = pb.call("POST", "/v1/connect/start",
+                            {"app": "googlecalendar", "tenant": "salon-a", "tenant_id": a.tenant_id})
+    assert s == 201
+    assert cw.cs.attempt(body["attempt_id"]).tenant_id == cw.store.tenant("salon-b").tenant_id
+    assert cw.composio.called("link") == [(cw.store.tenant("salon-b").user_id, "ac_gcalManaged1")]
+
+
+def test_e3_enrolment_lands_in_the_token_org_only(cw):
+    """An owner of B can only ever enrol into B: the tenant comes from the verified org token."""
+    from .connectkit import Phone
+
+    p = Phone(cw.client)
+    s, body, _, _ = p.enrol(cw.visa, "owner-salon-b", "orgBBBB2222")
+    assert s == 201
+    assert cw.cs.device(body["device_key_id"]).tenant_id == cw.store.tenant("salon-b").tenant_id
+    # B's owner presenting a token naming A's org: Visa would never mint it (not a member); a
+    # forged one fails the signature, a scope-less one is not an owner
+    q = Phone(cw.client)
+    s, body, _, _ = q.enrol(cw.visa, "owner-salon-b", "orgAAAA1111")
+    assert (s, body) == (403, {"error": "not_owner"})
+
+
+def test_e3_tab_routes_with_a_foreign_or_unknown_ticket_look_the_same(cw):
+    unknown = cw.client.call("GET", "/c/" + "A" * 43)
+    used = cw.svc.start(cw.store.tenant("salon-b"), "googlecalendar", origin="ops")
+    path = used["start_url"].split("/c/", 1)[1]
+    assert cw.client.call("GET", f"/c/{path}")[0] == 302  # first use
+    again = cw.client.call("GET", f"/c/{path}")
+    assert (again[0], again[3]) == (unknown[0], unknown[3]) == (400, unknown[3])

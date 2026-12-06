@@ -1,0 +1,11 @@
+line,item_id,name,qty,store_id,unit_price_usd,line_total_usd,reason,requested_by,status
+1,IT01,"Milk, long-life 1L",6,ST03,1.00,6.00,below_par,,draft
+2,IT02,"Bread, brown loaf",4,ST01,0.90,3.60,below_par,,draft
+3,IT04,Cooking oil 2L,2,ST03,2.95,5.90,below_par,,draft
+4,IT06,Sugar 2kg,2,ST03,2.10,4.20,below_par,,draft
+5,IT08,Washing powder 2kg,2,ST03,3.60,7.20,below_par,,draft
+6,IT09,Dish soap 750ml,2,ST01,1.80,3.60,below_par,,draft
+7,IT10,"Toilet paper, 12 rolls",2,ST03,4.60,9.20,below_par,,draft
+8,IT11,Cooking gas refill 5kg,1,ST05,18.00,18.00,below_par,,draft
+9,IT12,"Eggs, tray of 30",2,ST02,3.60,7.20,below_par,,draft
+10,IT13,"Chicken, frozen 2kg",1,ST01,7.50,7.50,below_par,,draft

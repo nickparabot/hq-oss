@@ -65,14 +65,16 @@ export function parseHint(raw: unknown): PushHint | null {
   return { b, e, p: String(p) === '1' ? 1 : 0 }
 }
 
-export type EventKind = 'approval' | 'sudo' | 'clarify' | 'needs_input' | 'question' | 'device_paired' | 'device_revoked' | 'test' | 'turn_failed' | 'turn_done' | 'brief' | 'board' | 'unknown'
-const KINDS: ReadonlySet<string> = new Set(['approval', 'sudo', 'clarify', 'needs_input', 'question', 'device_paired', 'device_revoked', 'test', 'turn_failed', 'turn_done', 'brief', 'board'])
+export type EventKind = 'approval' | 'sudo' | 'clarify' | 'needs_input' | 'question' | 'offer' | 'device_paired' | 'device_revoked' | 'test' | 'turn_failed' | 'turn_done' | 'brief' | 'board' | 'unknown'
+const KINDS: ReadonlySet<string> = new Set(['approval', 'sudo', 'clarify', 'needs_input', 'question', 'offer', 'device_paired', 'device_revoked', 'test', 'turn_failed', 'turn_done', 'brief', 'board'])
 
 export type EventTarget =
   | { type: 'session'; sessionId: string }
   | { type: 'task'; board: string; taskId: string }
   /** 1a: a card parked on a blocking question. Resolved only by answering it (no unblock). */
   | { type: 'question'; questionId: string; board: string; taskId: string }
+  /** Offer cards (spec §8.1): the answer is a choice, not a resolve; no gate is touched. */
+  | { type: 'offer'; offerId: string }
   | { type: 'device'; deviceId: string }
   | { type: 'brief'; briefId: string }
   | { type: 'none' }
@@ -108,6 +110,9 @@ function target(raw: unknown): EventTarget {
     const board = typeof t.board === 'string' && KANBAN_ID.test(t.board) ? t.board : ''
     const taskId = typeof t.task_id === 'string' && KANBAN_ID.test(t.task_id) ? t.task_id : ''
     return { type: 'question', questionId: t.question_id, board, taskId }
+  }
+  if (t?.type === 'offer' && typeof t.offer_id === 'string' && /^off_[A-Za-z0-9_-]{16}$/.test(t.offer_id)) {
+    return { type: 'offer', offerId: t.offer_id }
   }
   if (t?.type === 'device' && typeof t.device_id === 'string' && ID.test(t.device_id)) return { type: 'device', deviceId: t.device_id }
   if (t?.type === 'brief' && typeof t.brief_id === 'string' && /^brf_[A-Za-z0-9_-]{16,32}$/.test(t.brief_id)) return { type: 'brief', briefId: t.brief_id }
@@ -147,8 +152,8 @@ export interface RemoteItem {
   itemRef: string
   eventId: string | null
   kind: EventKind
-  tier: 'T1' | 'T0'
-  source: 'session' | 'kanban' | 'question'
+  tier: 'T1' | 'T0' | 'O'
+  source: 'session' | 'kanban' | 'question' | 'offer'
   profile: string
   /** Epoch ms. */
   at: number
@@ -161,6 +166,8 @@ export interface RemoteItem {
    * the decisions layer.
    */
   question?: unknown
+  /** Offer cards: the offer payload beside an `offer` item; `src/offers/offer.ts` parses it. */
+  offer?: unknown
 }
 
 export const MAX_INBOX_ITEMS = 200
@@ -179,13 +186,14 @@ export function parseInbox(raw: unknown): { relayBackendId: string | null; items
       itemRef: i.item_ref,
       eventId: typeof i.event_id === 'string' && EVENT_ID_RE.test(i.event_id) ? i.event_id : null,
       kind,
-      tier: i.tier === 'T1' ? 'T1' : 'T0',
-      source: i.source === 'kanban' ? 'kanban' : i.source === 'question' ? 'question' : 'session',
+      tier: i.tier === 'T1' ? 'T1' : i.tier === 'O' ? 'O' : 'T0',
+      source: i.source === 'kanban' ? 'kanban' : i.source === 'question' ? 'question' : i.source === 'offer' ? 'offer' : 'session',
       profile: typeof i.profile === 'string' && PROFILE.test(i.profile) ? i.profile : '',
       at: typeof i.opened_at === 'number' && Number.isFinite(i.opened_at) ? i.opened_at * 1000 : 0,
       target: target(i.target),
       title,
-      ...(kind === 'question' ? { question: i.question } : {})
+      ...(kind === 'question' ? { question: i.question } : {}),
+      ...(kind === 'offer' ? { offer: i.offer } : {})
     })
   }
   const b = r.backend_id

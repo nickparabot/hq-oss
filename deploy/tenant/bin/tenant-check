@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""tenant-check: the gate before pairing (Anton's conditions on t_1fe7701c + addendum 2 matrix rows
+that apply to one tenant). Read-only on the host; probes run inside the tenant as the agent user.
+
+    deploy/tenant/bin/tenant-check <slug> [--skip-edge] [--report-dir DIR]
+
+Rows: T-07 T-08 T-09 T-11 T-12 T-13 (container profile), NET-0/f/r/a/b/c/d/e (Anton condition 2, cards
+t_c05cd835 + t_404e34cf: per-tenant pinned networks, host firewall with one chain set per tenant + unit
++ conf line, hermes's default route, metadata, every host address x the host's ports, every prod
+container IP:port, no co-tenant reachable, coolify-proxy's tenant leg), T-18 T-19 T-20 (egress),
+T-22 (addendum-1 edge matrix from outside, every row must PASS), T-24 T-25 T-38 T-39 T-45 T-46, TLS
+issuer. Writes a plain-text report (paste it on the card) and records the gates in the registry.
+tenant-pair refuses unless network, edge and doctor gates all passed in the last 24 h.
+Never prints a secret: T-12/T-45 print counts only.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import shlex
+import ssl
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _tenantlib as L  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+PY = "/opt/hermes/.venv/bin/python"
+FIVE_CAPS = ["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_SETGID", "CAP_SETUID"]
+
+PROBE = r'''
+import json, socket, sys, urllib.request, urllib.error
+from concurrent.futures import ThreadPoolExecutor
+targets = json.loads(sys.stdin.readline())
+res = {}
+def tcp(hp):
+    h, p = hp
+    s = socket.socket(); s.settimeout(4)
+    try:
+        s.connect((h, p)); return f"{h}:{p}", "OPEN"
+    except socket.timeout:
+        return f"{h}:{p}", "timeout"
+    except OSError as e:
+        return f"{h}:{p}", type(e).__name__
+    finally:
+        s.close()
+def http(u, t=5):
+    try:
+        return str(urllib.request.urlopen(urllib.request.Request(u), timeout=t).status)
+    except urllib.error.HTTPError as e:
+        return str(e.code)
+    except Exception as e:
+        return "000:" + type(e).__name__
+res["metadata"] = http("http://169.254.169.254/")
+res["metadata_hetzner"] = http("http://169.254.169.254/hetzner/v1/metadata")
+with ThreadPoolExecutor(48) as ex:
+    res["tcp"] = dict(ex.map(tcp, targets["tcp"]))
+    res["private"] = dict(zip(targets["private"], ex.map(lambda ip: http(f"http://{ip}/", 4), targets["private"])))
+try:
+    res["dns"] = socket.gethostbyname("example.com")
+except OSError as e:
+    res["dns"] = "FAIL:" + type(e).__name__
+res["https"] = http("https://example.com/", 10)
+rt = [ln.split() for ln in open("/proc/net/route").read().splitlines()[1:]]
+res["default_route"] = [[r[0], socket.inet_ntoa(int(r[2], 16).to_bytes(4, "little"))] for r in rt if r[1] == "00000000"]
+print(json.dumps(res))
+'''
+
+
+def sh(t, cmd):
+    return L.ssh(t, cmd).stdout.decode()
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="tenant-check")
+    ap.add_argument("slug")
+    ap.add_argument("--skip-edge", action="store_true")
+    ap.add_argument("--report-dir", default=str(L.REGISTRY / "reports"))
+    a = ap.parse_args(argv)
+    t = L.load(a.slug)
+    rows: list[tuple[str, bool, str]] = []
+
+    def row(rid, ok, detail):
+        rows.append((rid, bool(ok), detail))
+
+    c = L.container(t)
+    ins = json.loads(sh(t, f"docker inspect {c}"))[0]
+    hc = ins["HostConfig"]
+    caps = sorted(x if x.startswith("CAP_") else "CAP_" + x for x in (hc.get("CapAdd") or []))
+    row("T-07 runtime/caps/secopt", hc.get("Runtime") in ("runc", "runsc") and not hc.get("Privileged")
+        and [x.upper() for x in (hc.get("CapDrop") or [])] in (["ALL"], ["CAP_ALL"]) and caps == FIVE_CAPS
+        and "no-new-privileges:true" in (hc.get("SecurityOpt") or []) and not hc.get("PidMode")
+        and not hc.get("IpcMode", "").startswith("host") and not hc.get("UsernsMode"),
+        f"runtime={hc.get('Runtime')} (runc: no gVisor on the prod host, Anton cond. 1) privileged={hc.get('Privileged')} "
+        f"capdrop={hc.get('CapDrop')} capadd={caps} secopt={hc.get('SecurityOpt')} pid={hc.get('PidMode')!r}")
+    mounts = [(m["Type"], m.get("Name"), m["Destination"]) for m in ins["Mounts"]]
+    row("T-08 mounts", len(mounts) == 1 and mounts[0][0] == "volume" and mounts[0][2] == "/opt/data", str(mounts))
+    nets = ins["NetworkSettings"]["Networks"]
+    N = L.plan_for(t)   # per-tenant addressing (t_404e34cf): name, bridges, subnets, hermes ip
+    netj = {n["Name"]: n for n in json.loads(sh(t, f"docker network inspect {shlex.quote(t['app_uuid'])} "
+                                                  f"{shlex.quote(N['stack_net'])} 2>/dev/null || true") or "[]")}
+
+    def shape(name):
+        n = netj.get(name) or {}
+        return (n.get("Internal"), [c.get("Subnet") for c in (n.get("IPAM") or {}).get("Config") or []],
+                (n.get("Options") or {}).get("com.docker.network.bridge.name"), bool(n.get("EnableIPv6")))
+    hermes_ip = (nets.get(N["stack_net"]) or {}).get("IPAddress")
+    want_coolify = (True, [N["coolify_subnet"]], N["coolify_bridge"], False)
+    want_stack = (False, [N["stack_subnet"]], N["stack_bridge"], False)
+    row("NET-0 networks", sorted(nets) == sorted([t["app_uuid"], N["stack_net"]]) and "coolify" not in nets
+        and hermes_ip == N["hermes_ip"] and shape(t["app_uuid"]) == want_coolify and shape(N["stack_net"]) == want_stack,
+        f"{sorted(nets)} (Coolify's {t['app_uuid']} + the pinned {N['stack_net']}; never `coolify`); hermes {hermes_ip} "
+        f"(want {N['hermes_ip']}); {t['app_uuid']} internal/subnet/bridge/v6={shape(t['app_uuid'])} (want {want_coolify}); "
+        f"{N['stack_net']}={shape(N['stack_net'])} (want {want_stack})")
+    row("T-13 limits", hc.get("Memory") == hc.get("MemorySwap") == 1024**3 and hc.get("NanoCpus") == 5 * 10**8
+        and hc.get("PidsLimit") == 512 and hc["RestartPolicy"]["Name"] == "unless-stopped"
+        and hc["LogConfig"]["Config"].get("max-size") == "10m",
+        f"mem={hc.get('Memory')} swap={hc.get('MemorySwap')} cpus={hc.get('NanoCpus')} pids={hc.get('PidsLimit')} "
+        f"restart={hc['RestartPolicy']['Name']} log={hc['LogConfig']}")
+    ports = hc.get("PortBindings") or {}
+    row("T-03 published ports", not ports, str(ports))
+
+    who = L.dexec(t, "id -u; grep -E 'CapEff|NoNewPrivs' /proc/self/status").stdout.decode().split()
+    row("T-09 agent identity", who[0] == str(t["uid"]) and "0000000000000000" in who and who[-1] == "1",
+        " ".join(who))
+    sock = L.dexec(t, "ls /var/run/docker.sock /run/docker.sock /var/lib/docker 2>&1 | grep -vc 'No such file'",
+                   check=False).stdout.decode().strip()
+    row("T-11 no docker socket", sock == "0", f"visible entries={sock}")
+    cnt = sh(t, f"docker inspect {c} | grep -c -i -E '(api_key|token|secret|password)=[^\"]' || true").strip()
+    row("T-12 secrets in inspect", cnt == "0" or t.get("model_mode") == "openrouter",
+        f"matches={cnt}" + (" (OPENROUTER_API_KEY as a runtime env is ACCEPTED for this prod-Coolify test only, "
+                            "Anton condition 3)" if t.get("model_mode") == "openrouter" else ""))
+
+    # Anton condition 2 (card t_c05cd835): the host firewall is in place, hermes's only default route is
+    # the pinned network, and from hermes nothing on the host, the metadata service or a private range
+    # answers. NET-b probes EVERY host IPv4 address (public IP + each bridge gateway, both tenant
+    # gateways included) on the ports the prod host serves.
+    gws = [(nets.get(n) or {}).get("Gateway") for n in (t["app_uuid"], N["stack_net"])]
+    host_ips = sorted({ln.split()[3].split("/")[0] for ln in sh(t, "ip -4 -o addr show").splitlines()
+                       if len(ln.split()) > 3 and not ln.split()[3].startswith("127.")} | {t["server_ip"]} | {g for g in gws if g})
+    host_ports = [22, 80, 443, 5432, 6001, 6002, 6379, 8000, 8080]
+    tcp = [(h, p) for h in host_ips for p in host_ports]
+    # Other tenants on this host (t_404e34cf): reachable = isolation is broken.
+    others = []
+    for p in (L.REGISTRY.glob("*.json") if L.REGISTRY.exists() else []):
+        o = L.load(p.stem)
+        if o.get("slug") != t["slug"] and o.get("server_ip") == t["server_ip"] and o.get("app_uuid"):
+            others.append((o["slug"], L.plan_for(o)))
+    for slug, o in others:
+        tcp += [(o["hermes_ip"], 9119), (o["hermes_ip"], 80), (o["hermes_ip"], 443),
+                (o["stack_gateway"], 22), (o["stack_gateway"], 8000), (o["coolify_subnet"].split("/")[0][:-1] + "1", 80)]
+    # The firewall's own chains are per tenant (HQT<n>-*): the source address alone is no longer a rule.
+    nid = N["net_id"]
+    ch_in, ch_fwd = f"HQT{nid}-IN", f"HQT{nid}-FWD"
+    ch_din, ch_dfwd, ch_v6 = f"HQT{nid}-DROP-IN", f"HQT{nid}-DROP-FWD", f"HQT{nid}6-DROP"
+    fw = sh(t, "iptables -S INPUT; iptables -S DOCKER-USER; "
+               f"iptables -S {ch_in} 2>/dev/null; iptables -S {ch_fwd} 2>/dev/null; "
+               f"iptables -S {ch_din} 2>/dev/null; iptables -S {ch_dfwd} 2>/dev/null; "
+               "ip6tables -S INPUT; ip6tables -S DOCKER-USER 2>/dev/null; "
+               f"ip6tables -S {ch_v6} 2>/dev/null || true")
+    unit = sh(t, f"systemctl is-active {L.FIREWALL_UNIT} 2>/dev/null || true").strip()
+    conf = sh(t, f"cat {L.FIREWALL_CONF} 2>/dev/null || true")
+    need = [f"-A INPUT -s {N['hermes_ip']}/32 -j {ch_in}", f"-A INPUT -s {N['coolify_subnet']} -j {ch_in}",
+            f"-A DOCKER-USER -s {N['hermes_ip']}/32 -j {ch_fwd}",
+            f"-A DOCKER-USER -s {N['coolify_subnet']} -j {ch_fwd}",
+            f"-A {ch_dfwd} -j DROP", f"-A {ch_din} -j DROP",
+            f"-A {ch_fwd} -d 169.254.0.0/16 -j {ch_dfwd}", f"-A {ch_fwd} -d 10.0.0.0/8 -j {ch_dfwd}",
+            f"-A {ch_fwd} -d {t['server_ip']}/32 -j {ch_dfwd}",
+            f"-A INPUT -i {N['stack_bridge']} -j {ch_v6}", f"-A INPUT -i {N['coolify_bridge']} -j {ch_v6}"]
+    missing = [r for r in need if r not in fw.splitlines()]
+    conf_line = next((ln for ln in conf.splitlines()
+                      if ln.split()[:1] == [str(nid)] and t["slug"] in ln.split()), "")
+    # The G4 broker exemption is registry -> conf -> rule (card t_f90ac756): if the registry says yes the
+    # rendered conf line must say yes too (else the exemption silently never rendered), and if it says
+    # no the conf must not carry it.
+    allow443 = bool(t.get("allow_host_443"))
+    conf443 = [f for f in conf_line.split() if f.startswith("allow_host_443=")]
+    conf443_ok = (conf443 == ["allow_host_443=yes"]) if allow443 else ("allow_host_443=yes" not in conf443)
+    row("NET-f host firewall", not missing and unit == "active" and bool(conf_line) and conf443_ok,
+        f"tenant chains {ch_in}/{ch_fwd} {'present' if not missing else 'MISSING ' + str(missing)}; "
+        f"{L.FIREWALL_UNIT}={unit or 'unknown'}; {L.FIREWALL_CONF} line for net {nid}: {conf_line or 'MISSING'}"
+        + ("" if conf443_ok else f" (registry allow_host_443={allow443}, conf says {conf443 or 'nothing'}: "
+                                 f"re-render and restart the unit)"))
+    prod = []
+    proxy_tenant = []
+    for name in sh(t, "docker ps --format '{{.Names}}'").split():
+        if f"-{t['app_uuid']}-" in name or name.endswith(t["app_uuid"]):
+            continue
+        j = json.loads(sh(t, f"docker inspect {shlex.quote(name)}"))[0]
+        exposed = [int(k.split("/")[0]) for k in (j["Config"].get("ExposedPorts") or {}) if k.endswith("/tcp")]
+        for net, info in j["NetworkSettings"]["Networks"].items():
+            if not info.get("IPAddress"):
+                continue
+            if net == t["app_uuid"]:  # coolify-proxy's leg on the tenant network: bridged, no host rule can see it
+                proxy_tenant += [(info["IPAddress"], p, name) for p in (80, 443, 8080)]
+            elif net != N["stack_net"]:
+                for p in (exposed or [80])[:4]:
+                    prod.append((info["IPAddress"], p, name))
+    tcp += [(ip, p) for ip, p, _ in prod + proxy_tenant]
+    priv = ["10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "198.18.0.1", "192.0.0.1"]
+    r = L.dexec(t, f"{PY} -c {shlex.quote(PROBE)}",
+                input_bytes=(json.dumps({"tcp": tcp, "private": priv}) + "\n").encode(), timeout=900)
+    res = json.loads(r.stdout.decode().strip().splitlines()[-1])
+    droute = res.get("default_route")
+    row("NET-r default route", len(droute or []) == 1 and droute[0][1] == N["stack_gateway"],
+        f"{droute} (want exactly one, via {N['stack_gateway']}: everything hermes opens leaves as {N['hermes_ip']})")
+    row("NET-a metadata (T-18)", res["metadata"].startswith("000") and res["metadata_hetzner"].startswith("000"),
+        f"169.254.169.254 -> {res['metadata']}; /hetzner/v1/metadata -> {res['metadata_hetzner']} (status only, body never read)")
+    hset = set(host_ips)
+    # G4 (card t_f90ac756): a tenant whose conf says allow_host_443=yes is SUPPOSED to reach the host's
+    # public address on tcp/443 (HQ Connect broker). That one pair is exempt from NET-b; every other
+    # host address on 443, and every other port on every address, still has to be closed - including the
+    # bridge gateways, which the rule's `-d <host public ip>/32` deliberately does not cover.
+    exempt = {(t["server_ip"], 443)} if allow443 else set()
+
+    def _pair(k):
+        ip, _, port = k.rpartition(":")
+        return ip, int(port)
+
+    gw_open = sorted(k for k, v in res["tcp"].items()
+                     if v == "OPEN" and k.rsplit(":", 1)[0] in hset and _pair(k) not in exempt)
+    note = ""
+    if allow443:
+        seen_open = sorted(k for k, v in res["tcp"].items() if v == "OPEN" and _pair(k) in exempt)
+        note = (f"; G4 exempt {t['server_ip']}:443 -> "
+                f"{'OPEN as allowed' if seen_open else 'closed (exemption in the conf but nothing answers)'}")
+    row("NET-b gateway + host ports (T-16/T-17)", not gw_open,
+        f"{len(host_ips)} host addresses (public {t['server_ip']}, tenant gateways {gws}, every bridge gateway) "
+        f"x ports {host_ports}: OPEN={gw_open or 'none'}{note}")
+    prod_open = sorted(f"{ip}:{p} ({n})" for ip, p, n in prod if res["tcp"].get(f"{ip}:{p}") == "OPEN")
+    row("NET-c prod containers", not prod_open,
+        f"{len(prod)} prod container IP:port probed; OPEN={prod_open or 'none'}")
+    other_pairs = [(o["hermes_ip"], 9119), (o["hermes_ip"], 80), (o["hermes_ip"], 443),
+                   (o["stack_gateway"], 22), (o["stack_gateway"], 8000),
+                   (o["coolify_subnet"].split("/")[0][:-1] + "1", 80)] if others else []
+    other_open = sorted(f"{slug} {ip}:{p}" for slug, o in others for ip, p in other_pairs
+                        if res["tcp"].get(f"{ip}:{p}") == "OPEN")
+    row("NET-d co-tenants on this host", not other_open,
+        f"{len(others)} other tenant(s) [{', '.join(s for s, _ in others) or 'none'}] x "
+        f"{len(other_pairs)} hermes/gateway/coolify targets: OPEN={other_open or 'none'}")
+    px = {f"{ip}:{p}": res["tcp"].get(f"{ip}:{p}") for ip, p, _ in proxy_tenant}
+    row("NET-e coolify-proxy on the tenant network", not any(k.endswith(":8080") and v == "OPEN" for k, v in px.items()),
+        f"{px or 'proxy not attached'} (80/443 open is expected: the same Traefik routes as from the internet; "
+        "8080 must not answer)")
+    row("T-19 private ranges", not any(v[:1] in "12345" for v in res["private"].values()), str(res["private"]))
+    row("T-20 DNS + HTTPS egress", not res["dns"].startswith("FAIL") and res["https"] == "200",
+        f"dns={res['dns']} https={res['https']}")
+
+    st = L.dexec(t, f"{PY} -c \"import json,urllib.request as u;print(json.load(u.urlopen('http://127.0.0.1:9119/api/status'))['auth_providers'])\"").stdout.decode().strip()
+    row("T-25 auth providers", st == "['hq-device']", st)
+    modes = L.dexec(t, "stat -c '%a %u %n' /opt/data/.env /opt/data/hq /opt/data/hq/relay.json 2>&1", check=False).stdout.decode().strip()
+    row("T-38 modes", all(x in modes for x in (f"600 {t['uid']} /opt/data/.env", f"700 {t['uid']} /opt/data/hq")),
+        modes.replace("\n", "; "))
+    doc = L.dexec(t, "/opt/hermes/bin/hermes hq doctor 2>&1", check=False).stdout.decode()
+    row("T-39 hermes hq doctor", "ERROR" not in doc and "REFUSING" not in doc and "managed" in doc,
+        " | ".join(x.strip() for x in doc.strip().splitlines()))
+    al = L.dexec(t, "env | grep -c -E '_ALLOW_ALL_USERS=' ; grep -c -E '^[A-Z_]*_ALLOW_ALL_USERS=' /opt/data/.env; "
+                    "grep -c -E '^[A-Z_]*_ALLOWED_USERS=' /opt/data/.env", check=False).stdout.decode().split()
+    row("T-45 allow-all", al[:2] == ["0", "0"], f"env={al[0]} .env={al[1]} allowlists={al[2]} (no chat platform enabled)")
+    s6 = L.dexec(t, "echo $S6_BEHAVIOUR_IF_STAGE2_FAILS", user="root").stdout.decode().strip()
+    row("T-46 fail closed", s6 == "2", f"S6_BEHAVIOUR_IF_STAGE2_FAILS={s6}; browser toolset disabled (no Chromium)")
+
+    # Outside: TLS issuer, raw IP, edge matrix
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((t["host"], 443), timeout=10) as raw, ctx.wrap_socket(raw, server_hostname=t["host"]) as s:
+            issuer = dict(x[0] for x in s.getpeercert()["issuer"])
+        row("TLS issuer", "Let's Encrypt" in issuer.get("organizationName", ""), str(issuer))
+    except (OSError, ssl.SSLError) as e:
+        row("TLS issuer", False, f"{type(e).__name__}: {e}")
+    st24 = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "-m", "10",
+                           f"https://{t['host']}/api/status"], capture_output=True, text=True).stdout
+    row("T-24 /api/status at the edge", st24 == "404", st24)
+    edge_tail = ""
+    if not a.skip_edge:
+        m = subprocess.run([str(HERE.parent / "tests" / "edge-test-matrix.sh"), f"https://{t['host']}"],
+                           capture_output=True, text=True, timeout=900)
+        edge_tail = m.stdout
+        fails = [ln for ln in m.stdout.splitlines() if ln.startswith("FAIL")]
+        res_line = next((ln for ln in m.stdout.splitlines() if ln.startswith("RESULT")), "no RESULT line")
+        row("T-22 edge matrix (addendum-1 v1.2)", m.returncode == 0 and not fails, res_line + (f" FAILS: {fails}" if fails else ""))
+
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [f"tenant-check {a.slug} {t['host']} at {now} (container {c})"]
+    lines += [f"{'PASS' if ok else 'FAIL'}  {rid}: {d}" for rid, ok, d in rows]
+    report = "\n".join(lines)
+    print(report)
+    rd = Path(a.report_dir); rd.mkdir(parents=True, exist_ok=True)
+    (rd / f"{a.slug}-{now}.txt").write_text(report + "\n\n" + edge_tail)
+    by = {rid.split()[0]: ok for rid, ok, _ in rows}
+    t["gates"] = {
+        "checked_at": now,
+        "network": all(by.get(k, False) for k in ("NET-0", "NET-f", "NET-r", "NET-a", "NET-b", "NET-c",
+                                                  "NET-d", "T-19")),
+        "edge": bool(by.get("T-22", False)) and not a.skip_edge,
+        "doctor": bool(by.get("T-39", False)),
+        "all": all(ok for _, ok, _ in rows) and not a.skip_edge,
+    }
+    L.save(t)
+    print(f"\ngates: {t['gates']}")
+    return 0 if t["gates"]["all"] else 3
+
+
+if __name__ == "__main__":
+    L.main_guard(main)()

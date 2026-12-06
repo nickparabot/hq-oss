@@ -13,12 +13,12 @@ import { useEffect, useState } from 'react'
 import { ActivityIndicator, ScrollView, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
-import { backendStore } from '../../src/backends'
+import { backendStore, forgetBackend } from '../../src/backends'
 import type { BackendRecord } from '../../src/backends/store'
 import { createLogger } from '../../src/log'
 import { Button, Card, Notice, styles, usePalette } from '../../src/ui'
 import { withSecureSurface } from '../../src/ui/secure-surface'
-import { BusinessList, rowState, type RowState } from '../../src/ui/visa-pair'
+import { BusinessList, linkableRecord, rowState, type RowState } from '../../src/ui/visa-pair'
 import { visa, VisaError, visaErrorText, type VisaClient, type VisaIdentity } from '../../src/visa'
 import { holdBusiness, parseBusinesses, type Business } from '../../src/visa/businesses'
 import { maskEmail } from '../../src/visa/format'
@@ -32,17 +32,19 @@ function Businesses({ client, identity, loadRecords }: { client: ScreenClient; i
   const p = usePalette()
   const [list, setList] = useState<Business[] | null>(null)
   const [states, setStates] = useState<Record<string, RowState>>({})
+  const [records, setRecords] = useState<readonly BackendRecord[]>([])
   const [error, setError] = useState('')
 
   useEffect(() => {
     let live = true
     Promise.all([client.userinfo(), loadRecords().catch(() => [] as BackendRecord[])])
-      .then(([info, records]) => {
+      .then(([info, recs]) => {
         if (!live) return
         const parsed = parseBusinesses(info, identity.organizationRoles)
         // AC-87 / spec Flow 2: a count only, never an org name or id.
         if (parsed.unparsable) log.info('visa_org_unparsable', { count: parsed.unparsable })
-        setStates(Object.fromEntries(parsed.businesses.map((b) => [b.orgId, rowState(b, records)])))
+        setStates(Object.fromEntries(parsed.businesses.map((b) => [b.orgId, rowState(b, recs)])))
+        setRecords(recs)
         setList(parsed.businesses)
       })
       .catch((e: unknown) => {
@@ -56,6 +58,32 @@ function Businesses({ client, identity, loadRecords }: { client: ScreenClient; i
     }
   }, [client, identity, loadRecords])
 
+  /** Spec 4.G / AC-FO-9: clear the lapsed record and its keys, then start a fresh request. */
+  const restart = (b: Business) => {
+    const stale = records.filter((r) => r.origin === b.origin && r.status === 'pending')
+    if (stale.length) {
+      log.info('visa_expired_restart', { records: stale.length })
+      void Promise.all(stale.map((r) => forgetBackend(r).catch((e: unknown) => log.warn('expired row cleanup failed', { code: String(e) })))).then(() => {
+        setStates((s) => ({ ...s, [b.orgId]: { kind: 'new' } }))
+        holdBusiness(b)
+        router.push({ pathname: '/visa/setup', params: { org: b.orgId } })
+      })
+      return
+    }
+    holdBusiness(b)
+    router.push({ pathname: '/visa/setup', params: { org: b.orgId } })
+  }
+
+  /**
+   * AC-104: a recovery whose 72 h are up is checked, never restarted. The backend detail screen
+   * owns the one check (capabilities -> activate) and its notices, so the row just opens it.
+   */
+  const checkRecovery = (b: Business) => {
+    const rec = records.find((r) => r.origin === b.origin && r.status === 'pending' && r.approver === 'recovery')
+    if (!rec) return
+    router.push({ pathname: '/backend/[id]', params: { id: rec.id } })
+  }
+
   if (error) return <Notice tone="error">{error}</Notice>
   if (!list) return <ActivityIndicator color={p.primary} accessibilityLabel="Loading your businesses" />
   return (
@@ -67,6 +95,13 @@ function Businesses({ client, identity, loadRecords }: { client: ScreenClient; i
         router.push({ pathname: '/visa/setup', params: { org: b.orgId } })
       }}
       onOpen={() => router.replace('/')}
+      onRestart={restart}
+      onCheck={checkRecovery}
+      linkTarget={(b) => linkableRecord(b, records)}
+      onLink={(b, record) => {
+        holdBusiness(b)
+        router.push({ pathname: '/visa/link', params: { org: b.orgId, backend: record.id } })
+      }}
     />
   )
 }

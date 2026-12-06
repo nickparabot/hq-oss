@@ -1,0 +1,26 @@
+# Per-tenant edge Caddyfile (deploy/tenant/edge). Plain HTTP on :8080 inside the tenant's own
+# compose network; Coolify's Traefik does TLS (Let's Encrypt) and is the only thing that dials it.
+# The site block is addendum-2 hq-tenant-site.caddy with its three <...> values filled in:
+#   <TENANT_HOST> = {$HQ_TENANT_HOST}, upstream = the hermes service on :9119.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		# Traefik on the stack network is the only client; take the real client IP from it.
+		trusted_proxies static private_ranges
+	}
+}
+
+import 00-hq-allowlist.caddy
+
+http://{$HQ_TENANT_HOST}:8080 {
+	import hq_log hq-tenant-access.log
+	import hq_headers
+	import hq_allowlist hermes:9119 {$HQ_TENANT_HOST}
+}
+
+# Any other Host header: bare 404, nothing proxied.
+http://:8080 {
+	respond 404
+}

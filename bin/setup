@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# bin/setup: get a fresh clone to a green bin/ci (macOS or Linux). Safe to re-run.
+#
+#   bin/setup            check the toolchain, install npm deps, set up the pinned Hermes for CI
+#   bin/setup --check    only report what is missing
+#
+# It never touches ~/.hermes (your own Hermes, if you have one). CI's Hermes is a separate pinned
+# checkout at $HQ_HERMES_DIR (default ~/.cache/hq/hermes-agent-v0.22.2) with its own venv, and
+# bin/ci finds it through ~/.config/hq/ci.env, which this script writes.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+HERMES_TAG=v0.22.2
+HERMES_SHA=d923a5eb487a17c0a68801bba9ef0f56c81040a8   # keep in step with scripts/vendor-hermes-shared.sh
+HQ_HERMES_DIR="${HQ_HERMES_DIR:-$HOME/.cache/hq/hermes-agent-$HERMES_TAG}"
+CI_ENV="${HQ_CI_ENV:-$HOME/.config/hq/ci.env}"
+CHECK_ONLY=0; [[ "${1:-}" == "--check" ]] && CHECK_ONLY=1
+OS="$(uname -s)"
+missing=0
+
+ok()   { printf '  \033[32mok\033[0m    %s\n' "$*"; }
+warn() { printf '  \033[33mwarn\033[0m  %s\n' "$*"; }
+bad()  { printf '  \033[31mmiss\033[0m  %s\n' "$*"; missing=1; }
+hint() { if [[ "$OS" == Darwin ]]; then echo "brew install $1"; else echo "$2"; fi; }
+
+echo "== toolchain ($OS)"
+command -v git >/dev/null && ok "git" || bad "git"
+if command -v node >/dev/null; then
+  major="$(node -p 'process.versions.node.split(".")[0]')"
+  if (( major >= 26 )); then ok "node $(node -v)"; else bad "node $(node -v): bin/ci needs Node 26 (nvm install 26 / fnm install 26 / mise use node@26)"; fi
+else bad "node 26 (nvm install 26 / fnm install 26 / mise use node@26)"; fi
+command -v npm >/dev/null && ok "npm $(npm -v)" || bad "npm"
+command -v python3 >/dev/null && ok "python3 $(python3 -c 'import sys;print(sys.version.split()[0])')" || bad "python3"
+command -v uv >/dev/null && ok "uv $(uv --version | cut -d' ' -f2)" || bad "uv (curl -LsSf https://astral.sh/uv/install.sh | sh), used for CI's pinned Hermes venv"
+if command -v gh >/dev/null; then
+  if gh auth status >/dev/null 2>&1; then ok "gh (logged in as $(gh api user --jq .login 2>/dev/null))"; else bad "gh is not logged in: gh auth login"; fi
+  if gh extension list 2>/dev/null | grep -q signoff; then ok "gh signoff"; else bad "gh signoff: gh extension install basecamp/gh-signoff"; fi
+else bad "gh ($(hint gh 'https://github.com/cli/cli#installation'))"; fi
+command -v gitleaks >/dev/null && ok "gitleaks" || warn "gitleaks not found: bin/ci falls back to the tracked-file check ($(hint gitleaks 'https://github.com/gitleaks/gitleaks/releases'))"
+command -v sha256sum >/dev/null && ok "sha256sum" || warn "sha256sum not found: bin/ci reinstalls npm deps on every run (brew install coreutils)"
+if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then ok "docker + compose (bin/dev-backend)"
+else warn "docker + compose not found: needed only for bin/dev-backend, your own backend ($(hint '--cask docker  (or orbstack)' 'https://docs.docker.com/engine/install/'))"; fi
+if [[ "$OS" == Darwin ]]; then
+  xcode-select -p >/dev/null 2>&1 && ok "Xcode command line tools ($(xcodebuild -version 2>/dev/null | head -1))" || warn "Xcode: needed to build the iOS app on a device"
+  command -v pod >/dev/null && ok "CocoaPods" || warn "CocoaPods: needed by expo run:ios (brew install cocoapods)"
+fi
+
+if (( CHECK_ONLY )); then
+  [[ -x "$HQ_HERMES_DIR/.venv/bin/python" ]] && ok "CI Hermes at $HQ_HERMES_DIR" || warn "CI Hermes not set up (bin/setup)"
+  exit $missing
+fi
+(( missing )) && { echo; echo "Install the 'miss' items above, then run bin/setup again."; exit 1; }
+
+echo "== npm deps"
+npm ci --no-audit --no-fund || exit 1
+command -v sha256sum >/dev/null && sha256sum package-lock.json | cut -d' ' -f1 > node_modules/.hq-lock-sha256
+
+echo "== CI's pinned Hermes ($HERMES_TAG) at $HQ_HERMES_DIR"
+if [[ ! -d "$HQ_HERMES_DIR/.git" ]]; then
+  mkdir -p "$(dirname "$HQ_HERMES_DIR")"
+  git clone -q --depth 1 --branch "$HERMES_TAG" https://github.com/NousResearch/hermes-agent.git "$HQ_HERMES_DIR" || exit 1
+fi
+have="$(git -C "$HQ_HERMES_DIR" rev-parse HEAD)"
+[[ "$have" == "$HERMES_SHA" ]] || { echo "  $HQ_HERMES_DIR is at $have, not $HERMES_SHA ($HERMES_TAG). Remove it and re-run."; exit 1; }
+# Every v0.22.x tag (shallow): the connector's contract test checks the gateway contract of each
+# release inside its range (>=0.22.2,<0.23), not only the pin.
+git -C "$HQ_HERMES_DIR" fetch -q --depth 1 origin 'refs/tags/v0.22.*:refs/tags/v0.22.*' || warn "could not fetch the v0.22.x tags (the cross-tag contract test then checks the pin only)"
+# Hermes's own lockfile; the extras are what the connector's real-dashboard e2e tests import.
+(cd "$HQ_HERMES_DIR" && uv sync --frozen --python 3.14 --extra web --extra mcp --extra anthropic) || exit 1
+"$HQ_HERMES_DIR/.venv/bin/python" -c 'import hermes_cli, fastapi' || exit 1
+ok "Hermes $HERMES_TAG venv"
+
+mkdir -p "$(dirname "$CI_ENV")"
+cat > "$CI_ENV" <<EOF
+# Written by hq bin/setup. bin/ci sources this file; delete it to fall back to ~/.hermes/hermes-agent.
+export HERMES_AGENT_DIR="$HQ_HERMES_DIR"
+export HERMES_AGENT_REPO="$HQ_HERMES_DIR"
+export HERMES_PYTHON="$HQ_HERMES_DIR/.venv/bin/python"
+EOF
+ok "wrote $CI_ENV"
+
+cat <<'EOF'
+
+Done. Next:
+  CI_SIGNOFF=0 bin/ci          full local CI without posting a signoff (about 10 minutes)
+  bin/dev-backend up           your own backend for the app (needs Docker)
+  docs/CONTRIBUTING.md         the whole walkthrough
+EOF

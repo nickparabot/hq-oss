@@ -45,6 +45,9 @@ ALLOWED_FIELDS = frozenset({
     # HQ D11 C-V2 / SR-48: Visa registration and approval records. `sub` and `org` are opaque Visa
     # ids; no email, name or token is ever written.
     "sub", "org", "role", "client_id", "auth_time", "approver",
+    # AC-104 owner recovery: the deadline of the 72 h window, epoch seconds (never a name, email
+    # or token — it is a number the owner sees on their own screen as a countdown).
+    "until",
 })
 
 
@@ -52,8 +55,11 @@ def audit_path() -> Path:
     return data_dir() / "audit.log"
 
 
-def audit(event: str, **fields: Any) -> dict:
-    record: dict[str, Any] = {"ts": int(time.time()), "event": event}
+def audit(event: str, *, ts: Optional[int] = None, **fields: Any) -> dict:
+    """Append one allowlisted record. ``ts`` lets a caller write the *store's* clock instead of the
+    wall clock, so a record that must line up with a row written in the same transaction (SR-43:
+    ``first_owner_adopted`` vs ``device_paired``) carries the identical timestamp."""
+    record: dict[str, Any] = {"ts": int(time.time()) if ts is None else int(ts), "event": event}
     for key, value in fields.items():
         if key in ALLOWED_FIELDS and value is not None:
             record[key] = value if isinstance(value, (int, float, bool)) else str(value)[:200]

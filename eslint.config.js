@@ -28,7 +28,7 @@ const D0_PATTERNS = [HAPTICS_PATTERN, LUCIDE_PATTERN]
 module.exports = defineConfig([
   expoConfig,
   {
-    ignores: ['node_modules/**', 'dist/**', 'tmp/**', 'src/hermes/shared/**', '.expo/**', 'android/**', 'ios/**', 'connector/**', 'relay/**', 'broker/**']
+    ignores: ['node_modules/**', 'dist/**', 'tmp/**', 'src/hermes/shared/**', '.expo/**', 'android/**', 'ios/**', 'connector/**', 'relay/**', 'broker/**', '**/.venv/**']
   },
   {
     rules: {

@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""tenant-new: create one managed HQ tenant as a Coolify Docker Compose application.
+
+    deploy/tenant/bin/tenant-new <slug> --host <hq hostname> --uid <20001..> \\
+        --git-sha <40-hex commit of example-org/hq> [--project "HQ Test"] [--model-mode stub|openrouter]
+        [--model <openrouter id>] [--display-name "..."] [--no-dns] [--no-deploy]
+
+What it does, in order (each step is idempotent; a re-run picks up where it stopped):
+  1. project (created if missing; names need 3+ chars, plain punctuation only);
+  2. application from git@github.com:example-org/hq.git via the existing read-only deploy key,
+     build pack dockercompose, base /deploy/tenant, compose /compose.yaml, pinned commit, ONLY the
+     `edge` service gets a domain (https://<host>:8080), auto-deploy/previews/gzip OFF and
+     "connect to predefined network" OFF (the shared `coolify` network is never attached);
+  3. runtime-only envs (HQ_TENANT_*), never build-time;
+  4. Cloudflare A record <host> -> server IP, DNS only (grey cloud), with a comment;
+  5. deploy, then force every compose magic env to runtime-only and redeploy if any landed
+     build-time (Coolify 4.5.x pitfall).
+Nothing here pairs a device. Run tenant-check next; tenant-pair refuses until it passes.
+
+Between 2 and 3 it creates the tenant's Coolify stack network as an INTERNAL bridge (the same shape
+bin/tenant-firewall-coolify.sh makes), because Coolify would otherwise create it from its own pool on
+first deploy - the second tenant's NET-r/NET-0 failures on t_404e34cf. For a host that already runs
+tenants, run `bin/tenant-firewall-conf --install` (re-renders the whole registry and restarts the unit)
+after the allocation step and before the deploy: it is additive per tenant, so the live tenant's chains
+are left in place.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import socket
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _tenantlib as L  # noqa: E402
+
+REPO = "git@github.com:example-org/hq.git"
+REPO_ACCESS_NAME = "hq-relay-deploy-key"     # Coolify "Keys & tokens" entry: read-only deploy key on example-org/hq
+# No prod identifier is a code default (hq-oss port): the tenant host and its Coolify server come
+# from --server-ip/--server-uuid or the environment, and tenant-new fails closed when they are unset.
+SERVER_UUID = os.environ.get("HQ_COOLIFY_SERVER_UUID")
+SERVER_IP = os.environ.get("HQ_SERVER_IP")
+
+
+def repo_access_uuid() -> str:
+    """Looked up by name, so no resource id is hard-coded here."""
+    for k in L.capi_ok("GET", "/security/keys"):
+        if k.get("name") == REPO_ACCESS_NAME:
+            return k["uuid"]
+    raise L.die(f"Coolify has no key named {REPO_ACCESS_NAME!r}")
+
+
+def ensure_project(name: str, description: str) -> dict:
+    for p in L.capi_ok("GET", "/projects"):
+        if p["name"] == name:
+            return L.capi_ok("GET", f"/projects/{p['uuid']}")
+    p = L.capi_ok("POST", "/projects", {"name": name, "description": description})
+    return L.capi_ok("GET", f"/projects/{p['uuid']}")
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="tenant-new")
+    ap.add_argument("slug")
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--uid", type=int, required=True)
+    ap.add_argument("--git-sha", required=True)
+    ap.add_argument("--git-branch", default="main")
+    ap.add_argument("--project", default="HQ Test")
+    ap.add_argument("--display-name", default="")
+    ap.add_argument("--model-mode", choices=("stub", "openrouter"), default="stub")
+    ap.add_argument("--model", default="")
+    ap.add_argument("--tz", default="Africa/Harare")
+    ap.add_argument("--net-id", type=int, default=None,
+                    help="pin the tenant's allocation index on the host (default: next free)")
+    ap.add_argument("--server-uuid", default=SERVER_UUID, required=SERVER_UUID is None,
+                    help="Coolify server uuid (or HQ_COOLIFY_SERVER_UUID)")
+    ap.add_argument("--server-ip", default=SERVER_IP, required=SERVER_IP is None,
+                    help="tenant host address (or HQ_SERVER_IP)")
+    ap.add_argument("--no-dns", action="store_true")
+    ap.add_argument("--no-deploy", action="store_true")
+    a = ap.parse_args(argv)
+    L.check_slug(a.slug)
+    if not re.match(r"^[0-9a-f]{40}$", a.git_sha):
+        raise L.die("--git-sha must be a full 40-hex commit")
+    if not (20000 < a.uid < 60000) or a.uid == 10000:
+        raise L.die("--uid must be 20001..59999 (never the image's 10000)")
+    if a.model_mode == "openrouter" and not a.model:
+        raise L.die("--model is required with --model-mode openrouter")
+    try:
+        t = L.load(a.slug)
+    except SystemExit:
+        t = {"slug": a.slug}
+    for other in (L.REGISTRY.glob("*.json") if L.REGISTRY.exists() else []):
+        o = L.load(other.stem)
+        if o["slug"] != a.slug and (o.get("uid") == a.uid or o.get("host") == a.host):
+            raise L.die(f"uid/host already used by tenant {o['slug']}")
+    t.update({"host": a.host, "uid": a.uid, "git_sha": a.git_sha, "server_uuid": a.server_uuid,
+              "server_ip": a.server_ip, "ssh": f"root@{a.server_ip}", "model_mode": a.model_mode,
+              "display_name": a.display_name or a.slug})
+
+    # 0. network allocation (t_404e34cf): N tenants per host, each with its own /24 pair, bridge pair
+    # and docker network name. Allocated once and then recorded, so re-running tenant-new never moves
+    # a live tenant's addressing. A record written before per-tenant networking that has already
+    # deployed IS the n=0 tenant on its host (the template allowed exactly one), so it keeps n=0.
+    if not (t.get("net") or {}).get("hermes_ip"):
+        legacy = not t.get("net") and bool(t.get("deployed_sha"))
+        nid = a.net_id if a.net_id is not None else (0 if legacy else L.allocate_net_id(a.slug, a.server_ip))
+        t["net"] = L.network_plan(a.slug, nid)
+        for other in (L.REGISTRY.glob("*.json") if L.REGISTRY.exists() else []):
+            o = L.load(other.stem)
+            if o["slug"] != a.slug and (o.get("net") or {}).get("net_id") == nid \
+                    and o.get("server_ip") == a.server_ip:
+                raise L.die(f"net id {nid} is already tenant {o['slug']} on {a.server_ip}")
+    n = t["net"]
+    print(f"network {n['net_id']}: {n['stack_net']} bridge {n['stack_bridge']} "
+          f"{n['stack_subnet']} hermes {n['hermes_ip']} coolify-internal {n['coolify_subnet']}")
+    L.save(t)
+
+    # 1. project
+    proj = ensure_project(a.project, "Managed HQ tenants - test (t_1fe7701c)")
+    env = next(e for e in proj["environments"] if e["name"] == "production")
+    t.update({"project_uuid": proj["uuid"], "environment_uuid": env["uuid"]})
+    print(f"project {a.project}: {proj['uuid']}")
+
+    # 2. application
+    if not t.get("app_uuid"):
+        body = {
+            "project_uuid": proj["uuid"], "server_uuid": a.server_uuid, "environment_name": "production",
+            "environment_uuid": env["uuid"], "private_key_uuid": repo_access_uuid(),
+            "git_repository": REPO, "git_branch": a.git_branch, "git_commit_sha": a.git_sha,
+            "build_pack": "dockercompose", "base_directory": "/deploy/tenant",
+            "docker_compose_location": "/compose.yaml",
+            "docker_compose_domains": [{"name": "edge", "domain": f"https://{a.host}:8080"}],
+            "name": f"hq-tenant-{a.slug}",
+            "description": f"HQ managed tenant {t['display_name']} (test)"[:120],
+            "is_auto_deploy_enabled": False, "is_preview_deployments_enabled": False,
+            "connect_to_docker_network": False, "autogenerate_domain": False,
+            "is_gzip_enabled": False, "instant_deploy": False,
+        }
+        body["description"] = re.sub(r"[^A-Za-z0-9 ().,:_-]", "", body["description"])
+        app = L.capi_ok("POST", "/applications/private-deploy-key", body)
+        t["app_uuid"] = app["uuid"]
+        L.save(t)
+        print(f"application created: {t['app_uuid']}")
+    else:
+        L.capi_ok("PATCH", f"/applications/{t['app_uuid']}", {"git_commit_sha": a.git_sha, "git_branch": a.git_branch})
+        print(f"application exists: {t['app_uuid']} (commit pinned to {a.git_sha[:12]})")
+
+    # 2b. the tenant's Coolify stack network must exist - INTERNAL - before Coolify's first deploy.
+    #     Coolify creates its stack network from its own pool when it is missing, which is exactly what
+    #     broke the second tenant (t_404e34cf: NET-r "default route via 10.0.14.1", NET-0 "network
+    #     ... not internal"). Doing it here means every tenant deploy starts from the right shape, even
+    #     if the operator runs tenant-new --no-deploy and deploys from the UI later.
+    print(f"coolify network {t['app_uuid']}: {L.ensure_coolify_net(t)} (internal, "
+          f"{t['net']['coolify_subnet']}, bridge {t['net']['coolify_bridge']})")
+
+    # 3. runtime-only envs (no secrets here; the model key goes in with openrouter-key create).
+    #    The network block is per tenant: compose.yaml interpolates all of it, so a second tenant on
+    #    the same host cannot collide on the network name, the bridge or the subnet (t_404e34cf).
+    envs = {"HQ_TENANT_HOST": a.host, "HQ_TENANT_UID": str(a.uid), "HQ_TENANT_TZ": a.tz,
+            "HQ_TENANT_MODEL_MODE": a.model_mode, "HQ_TENANT_MODEL": a.model}
+    envs.update(L.plan_envs(a.slug, t["net"]))
+    L.set_envs(t["app_uuid"], envs)
+
+    # 4. DNS, grey cloud
+    if not a.no_dns and not t.get("dns_record_id"):
+        zone = L.cf_zone_id(a.host)
+        found = L.cf("GET", f"/zones/{zone}/dns_records?type=A&name={a.host}")
+        if found:
+            rec = found[0]
+            if rec["content"] != a.server_ip or rec.get("proxied"):
+                raise L.die(f"A {a.host} already exists ({rec['content']}, proxied={rec.get('proxied')}); fix by hand")
+        else:
+            rec = L.cf("POST", f"/zones/{zone}/dns_records", {
+                "type": "A", "name": a.host, "content": a.server_ip, "ttl": 300, "proxied": False,
+                "comment": f"HQ managed tenant {a.slug}: Hermes test instance (t_1fe7701c); DNS only"})
+        t.update({"dns_zone_id": zone, "dns_record_id": rec["id"]})
+        L.save(t)
+        print(f"DNS A {a.host} -> {a.server_ip} (grey): {rec['id']}")
+
+    # 5. deploy
+    if a.no_deploy:
+        print("not deployed (--no-deploy)")
+        return 0
+    dep = L.deploy(t["app_uuid"])
+    print(f"deployed: {dep}")
+    fixed = L.force_runtime_only(t["app_uuid"])
+    if fixed:
+        print(f"envs that landed build-time, now runtime-only: {fixed}; redeploying")
+        print(f"redeployed: {L.deploy(t['app_uuid'])}")
+    still = [e["key"] for e in L.env_flags(t["app_uuid"]) if not e["preview"] and (e["buildtime"] or not e["runtime"])]
+    if still:
+        raise L.die(f"envs still build-time: {still}")
+    t["deployed_sha"] = a.git_sha
+    L.save(t)
+    try:
+        resolved = socket.gethostbyname(a.host)
+    except OSError:
+        resolved = "unresolved"
+    print(f"{a.host} resolves to {resolved}. Next: deploy/tenant/bin/tenant-check {a.slug}")
+    return 0
+
+
+if __name__ == "__main__":
+    L.main_guard(main)()

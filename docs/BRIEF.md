@@ -4,6 +4,8 @@ HQ is a native mobile app for Hermes, Android first and iOS-compatible, plus `hq
 
 ## Source documents (company repo, read with `git -C ~/work/company-repo fetch -q origin && git -C ~/work/company-repo show origin/master:<path>`)
 
+Contributors without company-repo access: the PRD, feasibility and programme docs are snapshotted in `docs/specs/` (commit and scope in its README).
+
 | Doc | Path |
 |---|---|
 | PRD v1.1 (APPROVED; ACs, slices S0 to S9, Decisions A-1 to A-8) | `product/deliverables/2026-10-hq-mobile-prd.md` |

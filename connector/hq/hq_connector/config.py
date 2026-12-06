@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 
 from .constants import HERMES_RANGE
 from .store import hermes_root
+from .orgs import LogtoSettings, load_logto_settings
 from .visa import VisaSettings, load_visa_settings, visa_findings
 
 _LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
@@ -58,6 +59,7 @@ class Settings:
     require_confirmation: bool = True
     raw_errors: tuple[Finding, ...] = field(default=())
     visa: VisaSettings = field(default_factory=VisaSettings)
+    logto: LogtoSettings = field(default_factory=LogtoSettings)
 
     @property
     def managed(self) -> bool:
@@ -147,7 +149,8 @@ def load_settings(cfg: Optional[dict] = None) -> Settings:
                             or deployment in ("managed", "selfhosted"))
     return Settings(public_origin=origin or "", deployment=deployment,
                     require_confirmation=require_confirmation, raw_errors=tuple(errors),
-                    visa=load_visa_settings(section.get("visa")))
+                    visa=load_visa_settings(section.get("visa")),
+                    logto=load_logto_settings(section.get("logto")))
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -288,6 +291,9 @@ def config_findings(settings: Settings, cfg: Optional[dict] = None,
     # HQ D11 / SR-39: hq.visa errors (a credential in the block, a bad id) stop the connector;
     # a missing or stale key file only disables Visa sign-in (warn), CLI pairing stays available.
     findings.extend(Finding(f.level, f.code, f.message) for f in visa_findings(settings.visa))
+    # P0 attribution spine: a half-configured hq.logto block would write half a registry, so its
+    # findings are errors. An absent block is not a finding — `hermes hq orgs sync` says so itself.
+    findings.extend(Finding(f.level, f.code, f.message) for f in settings.logto.findings)
     return findings
 
 

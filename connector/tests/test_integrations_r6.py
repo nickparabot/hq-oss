@@ -81,6 +81,11 @@ EXPECTED_ROUTES = {
     # signed (1-sec, later) and stored as an unsigned answer until then.
     ("GET", "/questions"), ("GET", "/questions/metrics"), ("GET", "/questions/{question_id}"),
     ("POST", "/questions/{question_id}/answer"),
+    # Offers (spec 2026-11-12-hq-offer-card-spec, AC-OF-26): reviewed against R6 — the answer route
+    # performs exactly one Kanban board write (start_card | create_card) through kanban_db, and no
+    # other action exists to propose. Nothing here can merge, deploy, publish, spend or egress.
+    ("GET", "/offers"), ("GET", "/offers/metrics"), ("GET", "/offers/{offer_id}"),
+    ("POST", "/offers/{offer_id}/answer"),
     ("GET", "/briefs"), ("GET", "/briefs/{brief_id}"),  # A8: read-only briefs feed
     # M1 (R-MEDIA-1, allowlist v1.4 section 2e): agent media by opaque id, GET only, device only
     ("GET", "/sessions/{session_id}/media"), ("GET", "/media/{media_id}"),
@@ -149,3 +154,50 @@ def test_runtime_every_external_call_in_the_ask_flow_is_read_only(http, hermes_h
     assert ("pr", "view") in {tuple(a[:2]) for a in calls}
     paths = [urlsplit(u).path for u, _ in fake.calls]
     assert paths and all(any(p.match(path) for p in I.COOLIFY_PATHS) for path in paths), paths
+
+
+# ---- AC-OF-26: the offer path cannot skip a gate ------------------------------------------------
+
+def test_the_offer_path_has_no_gate_skipping_call_and_a_closed_action_enum():
+    """An offer's answers are accept/decline/snooze, and Accept performs one Kanban board write.
+
+    Two independent facts, both structural rather than a policy sentence:
+    the action vocabulary is an enum of two, and the offer modules reach no merge/deploy/publish/
+    spend/egress API — only ``kanban_db``.
+    """
+    from hermes_hq_connector.offers import ACTIONS, DECLINE_REASONS
+
+    assert ACTIONS == ("start_card", "create_card")
+    assert DECLINE_REASONS == ("not_now", "wrong_approach", "already_done", "never")
+
+    offers_py = (REPO / "connector" / "hq" / "hq_connector" / "offers.py").read_text(encoding="utf-8")
+    for name, rx in FORBIDDEN.items():
+        assert not rx.search(offers_py), f"offers.py must not contain {name}"
+    # No outbound client of any kind on the offer path: the only side effect is kanban_db.
+    for forbidden in ("requests.", "urllib", "http.client", "subprocess", "httpx", "aiohttp"):
+        assert forbidden not in offers_py, f"offers.py must not import {forbidden}"
+
+    board_py = (REPO / "connector" / "hq" / "hq_connector" / "board.py").read_text(encoding="utf-8")
+    start = board_py.split("def start_card", 1)[1].split("def create_card", 1)[0]
+    create = board_py.split("def create_card", 1)[1]
+    for snippet in (start, create):
+        assert "kanban_db" in snippet
+        assert "DELETE FROM" not in snippet and "UPDATE tasks SET" not in snippet  # API, not raw SQL
+        assert "assign_task" not in snippet  # an offer never changes an assignee
+
+
+def test_offer_copy_never_reads_as_an_approval():
+    """AC-OF-22: the strings a human reads. Accept, never Approve; no hold, no review step."""
+    from hermes_hq_connector.offers import ACCEPT_FOOTER
+
+    assert ACCEPT_FOOTER == "Accepting starts the work. It approves nothing."
+    sources = [REPO / "connector" / "hq" / "hq_connector" / "offers.py",
+               REPO / "connector" / "hq" / "hq_connector" / "routes_offers.py",
+               REPO / "connector" / "hq" / "hq_connector" / "tools_offers.py",
+               REPO / "connector" / "hq" / "hq_connector" / "cli_offers.py"]
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        # A quoted string in these modules is copy a human may read. None may offer a gate verb.
+        for word in ("Approve", "Hold", "Review", "approve", "hold"):
+            assert f'"{word}"' not in text and f"'{word}'" not in text, (
+                f"{path.name} renders {word!r}: an offer is not an approval (O-13)")

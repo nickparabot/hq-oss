@@ -16,6 +16,10 @@
     hermes hq brief {publish,list}                                       (A8, cli_briefs.py)
     hermes hq metrics [--json] [--days N]                                 (A8, cli_metrics.py)
     hermes hq question {list,show,metrics,reconcile}                      (1a, cli_questions.py)
+    hermes hq metering {rollup,report,show,budget,top-up}                 (P2, cli_usage.py)
+    hermes hq orgs {sync,list,attribute}                                 (P0, cli_orgs.py)
+    hermes hq usage [--days N]                                           (P0, cli_orgs.py)
+    hermes hq offer {raise,status,list,withdraw,metrics}                  (offers, cli_offers.py)
     hermes hq projects purge --yes [--owner OWNER]                        (D9, spec Part C)
 
 ``--profile`` is Hermes' global flag: it is consumed before this command runs and switches
@@ -41,14 +45,14 @@ from .jws import short_fingerprint
 from .names import is_valid_name
 from .pairing import pairing_uri, render_qr_terminal
 from .sockets import on_revoked
-from .store import Store, hermes_root
+from .store import RedeemError, Store, hermes_root
 
 _PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _CLI_ACTOR = "cli"
 
 
 def setup_parser(parser: argparse.ArgumentParser) -> None:
-    sub = parser.add_subparsers(dest="hq_command", metavar="{pair,devices,doctor,setup,relay,push,decisions,ask,integrations,brief,metrics,projects,question}")
+    sub = parser.add_subparsers(dest="hq_command", metavar="{pair,devices,doctor,setup,relay,push,decisions,ask,integrations,brief,metrics,projects,question,metering,orgs,usage,offer}")
 
     pair = sub.add_parser("pair", help="Pair a phone: print a one-time QR code and manual code (5 min, single use)")
     pair.add_argument("--label", default="", help="Device label shown in `hermes hq devices`")
@@ -66,6 +70,9 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
     dsub = devices.add_subparsers(dest="devices_command", metavar="{revoke,confirm,rename}")
     revoke = dsub.add_parser("revoke", help="Revoke a device (tokens refused, chat sockets closed; restart the dashboard to drop audio/kanban streams)")
     revoke.add_argument("device_id")
+    revoke.add_argument("--force", action="store_true",
+                        help="Also remove a business's LAST owner phone (AC-104: the owner then needs "
+                             "a 72 h recovery from their Visa account)")
     confirm = dsub.add_parser("confirm", help="Confirm (or --deny) a pending device")
     confirm.add_argument("device_id")
     confirm.add_argument("--deny", action="store_true")
@@ -100,8 +107,15 @@ def setup_parser(parser: argparse.ArgumentParser) -> None:
     _setup_briefs(sub)
     from .cli_metrics import setup as _setup_metrics
     _setup_metrics(sub)
+
+    from .cli_usage import setup as _setup_metering  # P2 metering
+    _setup_metering(sub)
     from .cli_questions import setup as _setup_questions
     _setup_questions(sub)
+    from .cli_orgs import setup as _setup_orgs
+    _setup_orgs(sub)
+    from .cli_offers import setup as _setup_offers
+    _setup_offers(sub)
 
     # D9 (spec Part C, C.7 and Kuda 6a): the only projects operator command. No seeding.
     projects = sub.add_parser("projects", help="HQ Projects: purge every project and membership (chats untouched)")
@@ -136,13 +150,22 @@ def handle(args: argparse.Namespace, *, out: TextIO = sys.stdout, inp: Callable[
     if cmd == "metrics":
         from .cli_metrics import handle as _handle_metrics
         return _handle_metrics(args, out, store)
+    if cmd == "metering":
+        from .cli_usage import handle as _handle_metering
+        return _handle_metering(args, out, store)
     if cmd == "question":
         from .cli_questions import handle as _handle_questions
         return _handle_questions(args, out, store)
+    if cmd in ("orgs", "usage"):
+        from .cli_orgs import handle as _handle_orgs
+        return _handle_orgs(args, out, store)
+    if cmd == "offer":
+        from .cli_offers import handle as _handle_offers
+        return _handle_offers(args, out, store)
     if cmd == "projects":
         return _projects(args, out, store)
     print("usage: hermes hq {pair,devices,doctor,relay,push,decisions,ask,integrations,brief,"
-          "metrics,projects,question} ...",
+          "metrics,projects,question,orgs,usage,offer} ...",
           file=out)
     return 2
 
@@ -407,7 +430,16 @@ def _wait_and_confirm(pairing_id: str, out: TextIO, inp, store: Store, sleep, ti
 def _devices(args, out: TextIO, store: Store) -> int:
     sub = getattr(args, "devices_command", None)
     if sub == "revoke":
-        device = store.revoke_device(args.device_id, by=_CLI_ACTOR)
+        try:
+            device = store.revoke_device(args.device_id, by=_CLI_ACTOR, allow_last_owner=args.force)
+        except RedeemError as exc:
+            if exc.code != "last_owner_device":
+                raise
+            # AC-104: this is the one phone that can approve the business's next phones.
+            print(f"hq devices: {args.device_id} is the last owner phone of its business, and removing it "
+                  "leaves nobody who can approve a new phone. The owner recovers from their Visa account "
+                  "(fresh MFA + owner role) in 72 h. Re-run with --force to remove it anyway.", file=out)
+            return 1
         if device is None:
             print(f"hq devices: unknown device {args.device_id}", file=out)
             return 1
@@ -421,13 +453,26 @@ def _devices(args, out: TextIO, store: Store) -> int:
         return 0
     if sub == "confirm":
         pending = store.get_device(args.device_id)
+        lapsed = (pending is not None and pending.status == "pending"
+                  and pending.confirm_deadline() <= int(time.time()))
+        settings = load_settings()
+        auto_adopt = settings.visa.auto_adopts_first_owner
         if pending is not None and pending.via_visa and pending.status == "pending" and not args.deny:
-            # Q-3a / SR-43: the first owner phone is confirmed only after reading this code back
-            # with the owner on a call or a WhatsApp voice note.
+            # Break-glass only (SR-43 / PO-7): a human at a terminal, never a step in the Visa funnel.
+            # The self-serve path asks the owner in the app; nothing here dials a phone. PO-3: no
+            # string here may promise a call or a voice note. And where first-owner auto-adopt is on
+            # for this tenant, a first-owner phone is refused outright (AC-SR-5): it activates
+            # itself, so a CLI confirmation would be a bypass of the org-MFA anchor.
             print(f"Visa {pending.role} phone '{pending.label}' ({pending.visa_email or 'no verified email'}); "
-                  f"code {short_fingerprint(pending.key.thumbprint)}. Confirm only after the owner read "
-                  "the same code to you by voice.", file=out)
-        if not args.deny and load_settings().selfhosted:
+                  f"code {short_fingerprint(pending.key.thumbprint)}. Break-glass confirmation at this "
+                  "terminal; confirm only if this phone's owner asked you to, and the code on their "
+                  "screen matches.", file=out)
+            if auto_adopt and pending.approver == "ops":
+                print("hq devices: refusing; this phone activates itself from Muchiround Visa. If it did "
+                      "not, the org's MFA attestation is missing (hq.visa.first_owner_mfa_attested_at).",
+                      file=out)
+                return 1
+        if not args.deny and settings.selfhosted:
             # BYO-12: approving a phone is a human act at a real terminal. --deny stays open to
             # scripts and agents: it can only take access away.
             from .byo import terminal_refusal
@@ -436,7 +481,8 @@ def _devices(args, out: TextIO, store: Store) -> int:
                 print(f"hq devices: refusing; {refusal}", file=out)
                 return 1
         try:
-            device = store.confirm_device(args.device_id, approve=not args.deny, by=_CLI_ACTOR)
+            device = store.confirm_device(args.device_id, approve=not args.deny, by=_CLI_ACTOR,
+                                          auto_adopt_enabled=auto_adopt)
         except KeyError:
             print(f"hq devices: unknown device {args.device_id}", file=out)
             return 1
@@ -446,6 +492,10 @@ def _devices(args, out: TextIO, store: Store) -> int:
         _audit.audit("device_confirm", device_id=device.id, label=device.label, status=device.status, by=_CLI_ACTOR)
         if device.status == "revoked":
             on_revoked(device.id)
+        if lapsed:
+            # AC-FO-11: a lapsed window is a named outcome, not a silent deny.
+            print(f"{device.id}: the request expired; the device was closed", file=out)
+            return 1
         print(f"{device.id}: {device.status}", file=out)
         return 0 if device.status == "active" or args.deny else 1
     if sub == "rename":
@@ -461,6 +511,11 @@ def _devices(args, out: TextIO, store: Store) -> int:
         _audit.audit("device_rename", device_id=device.id, label=device.label, by=_CLI_ACTOR)
         print(f"{device.id}: renamed to '{device.label}'", file=out)
         return 0
+    # AC-104: a recovery whose 72 h are up becomes the owner phone here too, so what this lists
+    # is what the connector will accept, even if the phone never came back.
+    for activated in store.activate_due_recovery():
+        _audit.audit("owner_recovery_completed", device_id=activated.id, label=activated.label,
+                     org=activated.visa_org, until=activated.confirm_deadline(), by=_CLI_ACTOR)
     devices = store.list_devices(include_revoked=args.all)
     if args.json:
         print(json.dumps([d.public_dict() for d in devices], indent=2), file=out)
@@ -468,12 +523,26 @@ def _devices(args, out: TextIO, store: Store) -> int:
     if not devices:
         print("No paired devices.", file=out)
         return 0
-    print(f"{'ID':16} {'STATUS':8} {'LABEL':24} {'KEY':20} {'LAST SEEN':18} ROLE", file=out)
+    print(f"{'ID':16} {'STATUS':8} {'LABEL':24} {'KEY':20} {'LAST SEEN':18} {'ROLE':32} APPROVED BY", file=out)
+    now_s = int(time.time())
     for d in devices:
         seen = time.strftime("%Y-%m-%d %H:%M", time.gmtime(d.last_seen)) + "Z" if d.last_seen else "-"
         role = f"visa:{d.role}" if d.via_visa else "cli"
+        status = d.status
         if d.status == "pending" and d.via_visa:
-            role += " (waits for ops)" if d.approver == "ops" else " (waits for an owner phone)"
-        print(f"{d.id:16} {d.status:8} {d.label[:24]:24} {short_fingerprint(d.key.thumbprint):20} {seen:18} {role}",
-              file=out)
+            if d.approver == "recovery":
+                role += f" (recovery, owner at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(d.confirm_deadline()))}Z)"
+            elif d.confirm_deadline() <= now_s:
+                # AC-FO-11: a lapsed request reads as expired, never as pending.
+                status = "expired (window closed)"
+            elif d.approver == "ops":
+                role += " (waits for ops)"
+            else:
+                role += " (waits for an owner phone)"
+        if d.link_pending:  # SR-43 link step: an identity waiting to land on a paired phone
+            role += f" (link to visa:{d.link_role} waits for an owner phone)"
+        # C-d: approved_by is how an auditor tells an auto-adopted first owner phone
+        # ('visa:first-owner') from a CLI-confirmed one ('cli') or an owner-approved one (a device id).
+        print(f"{d.id:16} {status:8} {d.label[:24]:24} {short_fingerprint(d.key.thumbprint):20} {seen:18} "
+              f"{role:32} {d.approved_by or '-'}", file=out)
     return 0

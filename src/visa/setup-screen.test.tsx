@@ -5,11 +5,15 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 
 import { VisaSetup } from '../../app/visa/setup'
+import { forgetBackend } from '../backends'
 import { BackendStore } from '../backends/store'
 import { createSoftDeviceKey, type SoftDeviceKey } from '../testing/soft-device-key'
 import type { Business } from './businesses'
 import { VisaError } from './errors'
 import type { VisaPairClient, VisaPairDeps } from './pair'
+
+/** Spec §4.H / AC-FO-10: split so the forbidden-string grep over the source tree stays empty. */
+const PHANTOM_STRINGS = ['will ' + 'call you', 'When they call or send ' + 'a voice note', 'read them ' + 'this code']
 
 const mockKeys: { current: SoftDeviceKey } = { current: createSoftDeviceKey() }
 const mockRouter = { replace: jest.fn(), push: jest.fn(), back: jest.fn() }
@@ -21,6 +25,11 @@ jest.mock('../platform/device-key', () => {
   return { ...actual, hardwareDeviceKey: proxy }
 })
 jest.mock('../backends/client', () => ({ ...jest.requireActual('../backends/client'), waitForActivation: (...a: unknown[]) => mockWait(...a) }))
+// Watch the wipe as well as performing it: the record goes through forgetBackend (record + keys).
+jest.mock('../backends', () => {
+  const actual = jest.requireActual('../backends')
+  return { ...actual, forgetBackend: jest.fn(actual.forgetBackend) }
+})
 jest.mock('react-native-safe-area-context', () => {
   const { View } = jest.requireActual('react-native')
   return { SafeAreaView: View }
@@ -78,13 +87,14 @@ async function tapSetUp() {
 }
 
 beforeEach(() => {
+  ;(forgetBackend as unknown as jest.Mock).mockClear()
   mockWait.mockReset()
   mockWait.mockImplementation(async () => 'active')
   Object.values(mockRouter).forEach((f) => f.mockReset())
 })
 
 describe('Set up this phone (Visa, A-V2)', () => {
-  it('owner: review copy, then "Muchiround will call you", then set up', async () => {
+  it('owner: review copy, then the honest "Muchiround is approving" screen, then set up', async () => {
     let release: (v: string) => void = () => undefined
     mockWait.mockImplementation(() => new Promise((r) => (release = r)))
     const t = deps()
@@ -94,7 +104,13 @@ describe('Set up this phone (Visa, A-V2)', () => {
     await tapSetUp()
     expect(t.visa.checkMembership).toHaveBeenCalledWith('org1')
     expect(t.keys.prompts).toHaveLength(1)
-    expect(screen.getByText('Muchiround will call you to confirm this phone')).toBeTruthy()
+    // Spec 4.F (legacy approver:"ops"): honest copy, no call promised, live countdown.
+    expect(screen.getByText('Muchiround is approving this phone')).toBeTruthy()
+    expect(screen.getByText("Someone at Muchiround is checking this phone before it joins Ayanda's Mobile Salon. It usually takes a few minutes.")).toBeTruthy()
+    expect(screen.getByText('If you contact us, give us this code.')).toBeTruthy()
+    expect(screen.getByText(/about 30 minutes left/)).toBeTruthy()
+    // AC-FO-10: no phantom-call promise survives (see PHANTOM_STRINGS at the top of the file).
+    for (const phrase of PHANTOM_STRINGS) expect(screen.queryByText(new RegExp(phrase))).toBeNull()
     expect(screen.getByTestId('pair-code').props.children).toMatch(/^[A-Za-z0-9_-]{4}( [A-Za-z0-9_-]{4}){3}$/)
     expect(mockWait.mock.calls[0][1]).toMatchObject({ intervalMs: 3000 })
     const timeout = (mockWait.mock.calls[0][1] as { timeoutMs: number }).timeoutMs
@@ -139,16 +155,58 @@ describe('Set up this phone (Visa, A-V2)', () => {
     })
     // One sign-in to enrol, one bound to the new key.
     expect(t.visa.signIn).toHaveBeenCalledTimes(2)
-    expect(screen.getByText('Muchiround will call you to confirm this phone')).toBeTruthy()
+    expect(screen.getByText('Muchiround is approving this phone')).toBeTruthy()
   })
 
-  it('a window that passes unconfirmed deletes the record and keys', async () => {
+  it('a window that passes unconfirmed lands on "This request expired" and deletes the record and keys', async () => {
+    // The poll never answers: the countdown in the screen is what ends this (AC-FO-8).
+    mockWait.mockImplementation(() => new Promise(() => undefined))
+    const t = deps({ created: { approver: 'owner', pending_until: Math.floor(Date.now() / 1000) + 5 } })
+    await render(<VisaSetup business={OWNER} deps={t.d} />)
+    await tapSetUp()
+    expect(screen.getByText('Waiting for the owner of Ayanda\'s Mobile Salon to approve')).toBeTruthy()
+    expect(screen.getByText(/less than a minute left/)).toBeTruthy()
+    await waitFor(() => expect(screen.getByText('This request expired')).toBeTruthy(), { timeout: 15000 })
+    expect(screen.getByText('Nobody approved this phone in time, so the request was closed and this phone wasn\'t set up. Nothing was kept.')).toBeTruthy()
+    expect(screen.getByText('Start again')).toBeTruthy()
+    expect(screen.queryByText(/contact Kudapara/)).toBeNull()
+    // Record and both keys are gone, not left behind as a stale pending request.
+    expect(t.keys.entries.size).toBe(0)
+    expect(forgetBackend).toHaveBeenCalledTimes(1)
+    expect(forgetBackend).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending', visaOrg: 'org1' }))
+  }, 20_000)
+
+  it('a recovery at its deadline keeps the record and keys and offers Check now, not an expiry', async () => {
+    // The 72 h are already up when the screen opens (the app was closed across the deadline).
+    mockWait.mockImplementation(() => new Promise(() => undefined))
+    const t = deps({ created: { approver: 'recovery', pending_until: Math.floor(Date.now() / 1000) - 10 } })
+    await render(<VisaSetup business={OWNER} deps={t.d} />)
+    await tapSetUp()
+    await waitFor(() =>
+      expect(screen.getByText('The 72 hours are up. Tap Check now to finish becoming the owner phone.')).toBeTruthy()
+    )
+    // Record and keys stay (only an expiry wipes them).
+    expect(forgetBackend).not.toHaveBeenCalled()
+    expect(t.keys.entries.size).toBeGreaterThan(0)
+    expect(screen.getByText('Check now')).toBeTruthy()
+    expect(screen.queryByText('This request expired')).toBeNull()
+    expect(screen.queryByText(/Nothing was kept/)).toBeNull()
+    expect(screen.queryByText('Start again')).toBeNull()
+    // No poll ran for a recovery: the check is on demand.
+    expect(mockWait).not.toHaveBeenCalled()
+  })
+
+  it('a poll that times out ends on the same named expiry, not the generic failure', async () => {
     mockWait.mockImplementation(async () => 'timeout')
     const t = deps()
     await render(<VisaSetup business={OWNER} deps={t.d} />)
     await tapSetUp()
-    await waitFor(() => expect(screen.getByText("This phone wasn't confirmed. Try again, or contact Kudapara.")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('This request expired')).toBeTruthy())
+    expect(screen.getByText('If you still need this phone, start again. The owner needs to be ready to approve when you do.')).toBeTruthy()
+    // The generic failure copy is gone too (§4.H), split so the source grep stays empty.
+    expect(screen.queryByText(new RegExp("This phone wasn't confirmed. Try again, or " + 'contact Kudapara.'))).toBeNull()
     expect(t.keys.entries.size).toBe(0)
+    expect(forgetBackend).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending' }))
   })
 
   it('a tenant that needs an update ends on the failed screen', async () => {

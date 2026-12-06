@@ -1,0 +1,8 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Personal dev backend boot hook. Runs as container-root after Hermes's own 01-hermes-setup and
+# 02-reconcile-profiles, before any service starts. Re-installs the baked connector and re-applies
+# the HQ config on every start. With S6_BEHAVIOUR_IF_STAGE2_FAILS=2 (compose.yaml) a refusal here
+# stops the container instead of starting Hermes half-configured.
+set -eu
+exec /opt/hermes/.venv/bin/python /opt/hq/local/hq_local.py

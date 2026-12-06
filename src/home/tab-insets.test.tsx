@@ -63,7 +63,7 @@ jest.mock('./use-needs-you', () => ({
     count: 0,
     today: 0,
     refresh: async () => undefined,
-    combined: { high: [], other: [] },
+    combined: { high: [], other: [], offers: [] },
     notice: '',
     dismissNotice: () => undefined,
     card: null,

@@ -1,0 +1,9 @@
+# Context for deploy/tenant/Dockerfile (repo root). Allow only what the Dockerfile COPYs.
+*
+!connector/hq/**
+!connector/tests/stub_llm.py
+!deploy/tenant/image/**
+!deploy/tenant/teams/**
+**/__pycache__
+**/*.pyc
+**/.venv

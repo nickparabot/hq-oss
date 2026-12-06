@@ -24,7 +24,7 @@ import { router, useLocalSearchParams } from 'expo-router'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from 'react'
 import { AccessibilityInfo, ActivityIndicator, StyleSheet, Text, View, findNodeHandle } from 'react-native'
 
-import { backendStore, hostOf } from '../../../src/backends'
+import { backendStore, clientFor, hostOf } from '../../../src/backends'
 import { platformName } from '../../../src/platform'
 import type { BackendRecord } from '../../../src/backends/store'
 import { answerable, type ClarifyQuestion, type HeldRequest, type RequestCenter } from '../../../src/chat/requests'
@@ -32,13 +32,15 @@ import { acknowledgeShown, liveFor, type Live } from '../../../src/chat/runtime'
 import { APPROVE_MAX_BYTES, CANT_APPROVE, DWELL_MS, ENROLMENT_CHANGED, HOLD_MS, approveBlock, needsSlowDown } from '../../../src/decisions/approve'
 import { contentHash, shownApproval } from '../../../src/decisions/shown'
 import { visibleText } from '../../../src/chat/visible-text'
-import { answerQuestion, answerKanban, approve, approveContext, kanbanCommented, kanbanKey, useDecisions } from '../../../src/decisions/store'
+import { answerQuestion, answerKanban, approve, approveContext, kanbanCommented, kanbanKey, answerOffer, useDecisions } from '../../../src/decisions/store'
 import { clientRef, MAX_FACT_INPUT, UNSIGNED_COPY, validatedAnswer, type OpenQuestion } from '../../../src/decisions/questions'
+import { declineReasons, evidenceLine, parseOffer, type DeclineReason, type Offer } from '../../../src/offers/offer'
 import { keyErrorMessage } from '../../../src/pairing/key-api'
 import { Card, Fact, Notice, PillButton } from '../../../src/ui'
 import { agentIdentity } from '../../../src/ui/agent-identity'
 import { CommandBlock, DESKTOP_ONLY, HiddenCharsWarning, HoldToApprove, StateLine, cardQuestion, endedText } from '../../../src/ui/decision'
 import { ReadOnlyBar } from '../../../src/ui/visa-pair'
+import { Sheet, SheetRow } from '../../../src/ui/sheet'
 import { canActOn, canDecide, decidesText, isViewer } from '../../../src/backends/role'
 import { AgentLine, ChoicePill, ChoiceRow, DecisionFrame, DecisionTitle, LinkRow, PillInput, RiskPill, Section } from '../../../src/ui/decision-screen'
 import { haptics } from '../../../src/ui/haptics'
@@ -94,6 +96,14 @@ function Decision() {
     ) : (
       <ViewOnly record={record} question={QUESTION_WAITING} target={[{ label: 'Backend', value: hostOf(record.origin) }]} />
     )
+  // Offer cards (spec §8.1): an owner/operator answer (accept | decline | snooze). A viewer reads;
+  // the connector refuses the same actions for a viewer, so no button would do anything.
+  if (key.startsWith('offer:'))
+    return canDecide(record) ? (
+      <OfferDecision record={record} itemKey={key} />
+    ) : (
+      <ViewOnly record={record} question={OFFER_WAITING} target={[{ label: 'Backend', value: hostOf(record.origin) }]} />
+    )
   return <Gone text="Nothing to decide here." />
 }
 
@@ -147,6 +157,7 @@ type Target = { label: string; value: string }[]
 /** What the read-only fallback says when the card or the question itself is not on this screen. */
 const CARD_WAITING = 'A card is waiting for input.'
 const QUESTION_WAITING = 'A worker is waiting on an answer.'
+const OFFER_WAITING = "An agent offered to start some work. The offer's ask is not shown to this phone's role."
 
 /**
  * A decision this phone's role may not answer (HQ D11, spec 3.1, AC-90): what is asked, on which
@@ -646,6 +657,130 @@ function QuestionDecision({ record, itemKey }: { record: BackendRecord; itemKey:
       <Text style={s.note}>{note}</Text>
       <Text style={s.footNote}>{UNSIGNED_COPY}</Text>
       <Text style={s.note}>{`An answer here is not an approval: anything that needs an approval still asks for one.`}</Text>
+    </DecisionFrame>
+  )
+}
+
+/**
+ * Offer cards (spec 2026-11-12-hq-offer-card-spec §3, §7.2; AC-OF-5..12). An offer is **not** an
+ * approval: there is no hold, no fingerprint, no "Review" step and no "Approve" (O-13). The three
+ * answers are one tap each — **Accept**, **Snooze** (until 08:00, then +3 d, max two) and **Decline**
+ * (four reasons + an optional note). Accepting starts the work; it approves nothing and skips no
+ * gate (O-4). The footer says exactly that.
+ */
+function OfferDecision({ record, itemKey }: { record: BackendRecord; itemKey: string }) {
+  const s = useThemedStyles(styles)
+  const d = useDecisions()
+  const id = itemKey.slice('offer:'.length)
+  const cached = d.offers.find((o) => o.id === id) ?? null
+  const [fetched, setFetched] = useState<Offer | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState('')
+  /** The answer that failed, kept so Retry resends the human's choice instead of substituting one. */
+  const [last, setLast] = useState<{ choice: 'accept' | 'decline' | 'snooze'; opts: { reason?: DeclineReason; note?: string; snooze?: 1 | 2 } } | null>(null)
+  const [result, setResult] = useState<'' | 'superseded' | 'expired'>('')
+  const [declineOpen, setDeclineOpen] = useState(false)
+  const [note, setNote] = useState('')
+  const o = cached ?? fetched
+
+  useEffect(() => {
+    if (cached) return
+    let alive = true
+    clientFor(record)
+      .offer(id)
+      .then((raw) => {
+        if (alive) setFetched(parseOffer(raw))
+      })
+      .catch(() => {
+        if (alive) setFetched(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [cached, record, id])
+
+  if (o === null && !cached && fetched === null && !busy) return <Gone text="This offer is no longer open: it was answered, withdrawn, or it expired." />
+  if (!o) return <Loading />
+
+  const who = whoFor(o.profile, 'An agent')
+  const evidence = evidenceLine(o)
+  const openSource = () => {
+    if (o.evidence.type === 'task' && o.cardBoard && o.cardTaskId) router.push({ pathname: '/card/[backend]/[board]/[task]', params: { backend: record.id, board: o.cardBoard, task: o.cardTaskId } })
+    else if (o.evidence.type === 'brief') router.push({ pathname: '/brief/[backend]/[id]', params: { backend: record.id, id: o.evidence.ref.replace(/^brief:/, '') } })
+  }
+
+  const send = async (choice: 'accept' | 'decline' | 'snooze', opts: { reason?: DeclineReason; note?: string; snooze?: 1 | 2 } = {}) => {
+    setBusy(true)
+    setFailed('')
+    setLast({ choice, opts })
+    const r = await answerOffer(record, o, choice, opts)
+    setBusy(false)
+    if (r.status === 'delivered') return router.back()
+    if (r.status === 'superseded') setResult('superseded')
+    else if (r.status === 'expired') setResult('expired')
+    else setFailed('error' in r ? r.error : 'Your answer was not delivered.')
+  }
+  const nextSnooze: 1 | 2 = o.snoozeCount === 0 ? 1 : 2
+  const snoozeLabel = o.snoozeCount === 0 ? 'Snooze until 08:00' : 'Snooze 3 days'
+
+  return (
+    <DecisionFrame
+      onClose={close}
+      footer={
+        result ? (
+          <PillButton title="Close" kind="secondary" onPress={close} />
+        ) : failed ? (
+          <PillButton title="Retry" busy={busy} onPress={() => last && void send(last.choice, last.opts)} />
+        ) : (
+          <>
+            <PillButton title="Accept" busy={busy} onPress={() => void send('accept')} />
+            <PillButton title={snoozeLabel} kind="secondary" disabled={busy || o.snoozeCount >= 2} onPress={() => void send('snooze', { snooze: nextSnooze })} />
+            <PillButton title="Decline" kind="secondary" disabled={busy} onPress={() => setDeclineOpen(true)} />
+          </>
+        )
+      }
+    >
+      <View style={s.head}>
+        <RiskPill text="Offer" tone="quiet" testID="offer-pill" />
+        <DecisionTitle who={who.name} what="offered this to you" testID="decision-title" />
+        <AgentLine profile={who.profile} text={`${who.name} · ${hostOf(record.origin)}`} />
+      </View>
+      <View style={s.question}>
+        <Text selectable style={s.questionText} testID="offer-ask">
+          {o.ask}
+        </Text>
+        {o.why ? (
+          <Text selectable style={s.note} testID="offer-why">
+            {o.why}
+          </Text>
+        ) : null}
+      </View>
+      {evidence ? <LinkRow label={`${evidence} · Open source`} onPress={openSource} /> : null}
+      <Card>
+        <Fact label="Accepting will" value={o.actionLine.replace(/^Accept:\s*/, '')} />
+      </Card>
+      {o.snoozeCount >= 2 ? <Notice>This offer has been snoozed twice. Accept or decline it.</Notice> : null}
+      {failed ? <Notice tone="error">{failed}</Notice> : null}
+      {result === 'superseded' ? <Notice>That work has moved on. Nothing was started.</Notice> : null}
+      {result === 'expired' ? <Notice>This offer expired. Nothing was started.</Notice> : null}
+      <Text style={s.footNote} testID="offer-footer">
+        Accepting starts the work. It approves nothing.
+      </Text>
+
+      <Sheet visible={declineOpen} onClose={() => setDeclineOpen(false)} title="Decline this offer">
+        {declineReasons(who.name).map((r) => (
+          <SheetRow
+            key={r.key}
+            label={r.label}
+            detail={r.explain}
+            onPress={() => {
+              setDeclineOpen(false)
+              void send('decline', { reason: r.key, note })
+            }}
+          />
+        ))}
+        <PillInput value={note} onChangeText={setNote} placeholder="Anything the agent should know? (optional)" maxLength={140} accessibilityLabel="Decline note" />
+      </Sheet>
     </DecisionFrame>
   )
 }

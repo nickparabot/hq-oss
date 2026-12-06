@@ -1,0 +1,29 @@
+{
+  "generated_by": "generate_seed.py",
+  "version": "starter-v1",
+  "rng_seed": 23,
+  "upcoming_week_start": "2026-11-02",
+  "past_week_start": "2026-10-26",
+  "counts": {
+    "members": 4,
+    "pantry_items": 14,
+    "price_rows": 26,
+    "shopping_lines": 10,
+    "bills": 7,
+    "transactions": 12,
+    "addresses": 5,
+    "inbox": 10,
+    "photos": 5
+  },
+  "fictional_household": true,
+  "household_facts": "DEMO until the owner answers onboarding",
+  "state_copies": {
+    "members.csv": "state/members.csv",
+    "pantry.csv": "state/pantry.csv",
+    "price_book.csv": "state/price_book.csv",
+    "shopping_list.csv": "state/shopping_list.csv",
+    "bills.csv": "state/ledger/bills.csv",
+    "budget.csv": "state/ledger/budget.csv",
+    "transactions.csv": "state/ledger/transactions.csv"
+  }
+}

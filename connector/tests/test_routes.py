@@ -293,3 +293,36 @@ def test_ws_ticket_mint_is_audited(http, hermes_home):
     device_id = _pair_over_http(http, c)
     assert http.post("/api/auth/ws-ticket", headers=bearer(c.device_token())).status_code == 200
     assert f'"device_id":"{device_id}","event":"ws_ticket_mint"' in audit_text(hermes_home)
+
+
+def test_capabilities_say_which_state_the_business_is_in(http, store):
+    """P2: the app must be able to show the allowance and the wall before a seat hits it."""
+    import hermes_hq_connector as pkg
+    from hq.hq_connector import metering
+
+    pkg._state["wall"] = None  # the wall is a process singleton; do not inherit another test's store
+    try:
+        c = DeviceClient(ORIGIN)
+        device_id = _pair_over_http(http, c)
+        today = metering.utc_day()
+        with store._conn(write=True) as conn:
+            conn.execute("UPDATE devices SET visa_org = 'org_acme', role = 'owner' WHERE id = ?", (device_id,))
+            conn.execute(
+                "INSERT INTO usage_daily (org_id, day, sessions, messages, input_tokens, output_tokens,"
+                " cache_read_tokens, cost_usd) VALUES ('org_acme', ?, 2, 11, 900_000, 0, 0, 2.5)", (today,))
+            metering.set_budget(conn, "org_acme", token_allowance=1_000_000, soft_pct=80)
+
+        body = http.get("/api/plugins/hq/capabilities", headers=bearer(c.device_token())).json()
+        assert body["features"]["metering"] is True
+        usage = body["usage"]
+        assert usage["org_id"] == "org_acme" and usage["state"] == metering.STATE_SOFT
+        assert usage["pct"] == 90 and usage["actions"]["total"] == 11
+        assert usage["message"].startswith("This business is at 90% of its monthly allowance (11 actions)")
+
+        # A device with no Visa org sees no metering panel at all — never another business's numbers.
+        other = DeviceClient(ORIGIN)
+        _pair_over_http(http, other)
+        body2 = http.get("/api/plugins/hq/capabilities", headers=bearer(other.device_token())).json()
+        assert body2["usage"] is None and body2["features"]["metering"] is False
+    finally:
+        pkg._state["wall"] = None

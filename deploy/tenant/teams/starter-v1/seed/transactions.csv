@@ -1,0 +1,13 @@
+id,date,time,kind,category,payee,amount_usd,method,ref,member_id,approved_by
+TX001,2026-10-26,08:10,grocery,groceries,ST01,34.60,ecocash,ORD-1001,M01,owner_reported
+TX002,2026-10-26,16:40,transport,transport,Fuel station,20.00,cash_usd,,M01,owner_reported
+TX003,2026-10-27,09:25,grocery,groceries,ST02,12.80,cash_usd,,M01,owner_reported
+TX004,2026-10-28,12:05,utility,utilities,ZESA,20.00,ecocash,TOKEN-4471,M01,owner_reported
+TX005,2026-10-29,18:30,grocery,groceries,ST01,41.15,card,ORD-1002,M01,owner_reported
+TX006,2026-10-29,18:35,household,household,ST05,18.00,cash_usd,GAS-221,M01,owner_reported
+TX007,2026-10-30,07:50,transport,transport,Kombi fare,6.00,cash_usd,,M01,owner_reported
+TX008,2026-10-30,13:10,health,health,ST04,9.40,ecocash,,M01,owner_reported
+TX009,2026-10-31,09:05,grocery,groceries,ST02,8.75,cash_usd,,M01,owner_reported
+TX010,2026-10-31,17:20,other,other,Airtime,5.00,ecocash,,M01,owner_reported
+TX011,2026-11-01,11:15,grocery,groceries,ST01,27.30,ecocash,ORD-1003,M01,owner_reported
+TX012,2026-11-01,19:00,income,income,Salary,620.00,bank_transfer,SAL-11,M01,owner_reported

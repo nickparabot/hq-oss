@@ -1,0 +1,9 @@
+id,name,category,duration_min,price_usd,price_note,kit_per_service
+SV01,"Cornrows, straight back (own hair)",braids,60,20,,SK06:1
+SV02,"Cornrows, freestyle design (own hair)",braids,90,30,,SK06:1
+SV03,"Knotless braids, medium, fix only",braids,240,50,Client buys the braiding hair,SK06:1;SK07:1
+SV04,"Knotless braids, medium, fix and supply",braids,240,65,Includes 3 packs braiding hair,SK01:3;SK06:1;SK07:1
+SV05,"Box braids, long, fix only",braids,270,60,Client buys the braiding hair,SK06:1;SK07:1
+SV06,Kids cornrows (under 12),braids,60,15,,SK06:1
+SV07,Wig install and styling,wigs,90,40,Client brings the wig,SK08:1;SK09:1
+SV08,Locs retwist,locs,120,30,,SK10:0.1

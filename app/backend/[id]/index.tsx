@@ -16,14 +16,14 @@ import { checkConnection, type ConnectOutcome, type SocketLike } from '../../../
 import type { BackendRecord } from '../../../src/backends/store'
 import { createLogger } from '../../../src/log'
 import { keyErrorCode, keyErrorMessage } from '../../../src/pairing/key-api'
-import { Button, Notice, StatusBadge } from '../../../src/ui'
+import { Button, Chip, Notice, StatusBadge } from '../../../src/ui'
 import { DetailScreen, Group, InfoRow, NavRow } from '../../../src/ui/detail'
 import { size, space, useScheme, useThemedStyles, type Theme } from '../../../src/ui/theme'
 import { Icon } from '../../../src/ui/icon'
 import { CompatMessage, rememberCompat } from '../../../src/ui/compat-gate'
 import { showDialog } from '../../../src/ui/dialog-store'
 import { IntegrationsCard, contractText } from '../../../src/ui/integrations-card'
-import { ReadOnlyBar } from '../../../src/ui/visa-pair'
+import { ReadOnlyBar, waitingChip, whenLabel } from '../../../src/ui/visa-pair'
 import { ROLE_LABEL } from '../../../src/visa/businesses'
 
 const log = createLogger('backend')
@@ -48,6 +48,7 @@ export default function BackendDetail() {
   const [caps, setCaps] = useState<Capabilities | null>(null)
   const [compat, setCompat] = useState<Compat | null>(null)
   const [capsError, setCapsError] = useState('')
+  const [recoveryNotice, setRecoveryNotice] = useState<{ tone: 'warn' | 'error'; text: string } | null>(null)
   const [checking, setChecking] = useState(false)
   const [outcome, setOutcome] = useState<ConnectOutcome | null>(null)
   const [busy, setBusy] = useState(false)
@@ -68,6 +69,14 @@ export default function BackendDetail() {
     setRecord(rec)
     setName(rec?.displayName ?? '')
     if (!rec || rec.status === 'revoked') return
+    if (rec.status === 'pending') {
+      // AC-104: a recovery phone is not refused, it is not the owner yet. Polling capabilities
+      // would only paint a scary 401, so the screen shows the countdown instead.
+      setCaps(null)
+      setCapsError('')
+      setRecoveryNotice(null)
+      return
+    }
     try {
       const next = await clientFor(rec).capabilities()
       setCaps(next)
@@ -131,39 +140,107 @@ export default function BackendDetail() {
     }
   }
 
-  const unpair = () => {
-    showDialog(`Unpair from ${host}?`, 'The backend forgets this phone and the keys are deleted from it. You can pair again later.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Unpair',
-        style: 'destructive',
-        onPress: () => {
-          void (async () => {
-            setBusy(true)
-            try {
-              if (record.status !== 'revoked') {
-                // N-2: a changed enrolment or a lockout must not stop the phone removing itself.
-                const gate = await confirmSelfRemoval(record, `Unpair from ${host}?`, 'Confirm with your fingerprint or face')
-                if (gate === 'bypassed') log.warn('unpair without biometric', { reason: 'approval key unusable' })
-                try {
-                  await clientFor(record).revoke(record.deviceId)
-                } catch (e) {
-                  // Already revoked or unreachable: still wipe locally (SR-19).
-                  log.warn('server revoke failed', { status: e instanceof BackendHttpError ? e.status : 0 })
-                }
-              }
-              // forgetBackend closes the chat socket and wipes drafts too (every removal path).
-              await forgetBackend(record)
-              router.replace('/')
-            } catch (e) {
-              showDialog('Not unpaired', keyErrorCode(e) === 'error' ? 'Something went wrong.' : keyErrorMessage(e))
-            } finally {
-              setBusy(false)
-            }
-          })()
-        }
+  const isPendingRecovery = record.status === 'pending' && record.approver === 'recovery'
+
+  /** AC-104: one check, right now — a recovery phone polling for 72 h would be absurd. */
+  const checkRecovery = async () => {
+    setRecoveryNotice(null)
+    setBusy(true)
+    try {
+      await clientFor(record).capabilities()
+      await backendStore.update(record.id, { status: 'active', pendingUntil: undefined, approver: undefined })
+      await load()
+    } catch (e) {
+      if (e instanceof BackendHttpError && e.status === 401) {
+        setRecoveryNotice({
+          tone: 'warn',
+          text: `Still waiting. This phone becomes the owner phone on ${whenLabel(record.pendingUntil ?? record.pairedAt)}.`
+        })
+      } else {
+        setRecoveryNotice({
+          tone: 'error',
+          text: 'Could not reach the backend. Try again when you have a connection.'
+        })
       }
-    ])
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** AC-104 / SR-41: is this phone the only one that can approve new phones for its business? */
+  const isLastOwnerPhone = async (rec: BackendRecord): Promise<boolean> => {
+    if (rec.status !== 'active' || rec.role !== 'owner') return false
+    try {
+      const others = await clientFor(rec).devices()
+      return !others.some((d) => d.id !== rec.deviceId && d.status === 'active' && d.role === 'owner')
+    } catch {
+      return false // can't tell: the connector's own 409 is the authority anyway
+    }
+  }
+
+  const onlyOwnerCopy = (rec: BackendRecord): string =>
+    `This is the only phone that can approve new phones for ${rec.business || host}. Set up another owner phone and approve it from this one first.\n\n` +
+    'If this phone is lost or wiped, set up a new phone: it becomes the owner phone after 72 hours, automatically.'
+
+  const unpair = () => {
+    void (async () => {
+      // The one-way door, closed before the prompt: unpairing the last owner phone leaves nobody
+      // who can approve the next one (the 2026-11-11 dead end). The connector refuses it too.
+      let lastOwner = false
+      setBusy(true)
+      try {
+        lastOwner = await isLastOwnerPhone(record)
+      } finally {
+        setBusy(false)
+      }
+      if (lastOwner) {
+        showDialog("Can't unpair this phone", onlyOwnerCopy(record))
+        return
+      }
+      const confirmTitle = isPendingRecovery ? 'Cancel recovery?' : `Unpair from ${host}?`
+      const confirmBody = isPendingRecovery
+        ? "This stops the 72-hour recovery and deletes this phone's pending keys. If you still need this phone, you'll have to start recovery again."
+        : 'The backend forgets this phone and the keys are deleted from it. You can pair again later.'
+      const confirmAction = isPendingRecovery ? 'Cancel recovery' : 'Unpair'
+      const cancelAction = isPendingRecovery ? 'Keep waiting' : 'Cancel'
+      showDialog(confirmTitle, confirmBody, [
+        { text: cancelAction, style: 'cancel' },
+        {
+          text: confirmAction,
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setBusy(true)
+              try {
+                if (record.status !== 'revoked') {
+                  // N-2: a changed enrolment or a lockout must not stop the phone removing itself.
+                  const gate = await confirmSelfRemoval(record, confirmTitle, 'Confirm with your fingerprint or face')
+                  if (gate === 'bypassed') log.warn('unpair without biometric', { reason: 'approval key unusable' })
+                  try {
+                    await clientFor(record).revoke(record.deviceId)
+                  } catch (e) {
+                    // The connector says this is the last owner phone: keep everything, say why.
+                    if (e instanceof BackendHttpError && e.status === 409 && e.code === 'last_owner_device') {
+                      showDialog("Can't unpair this phone", onlyOwnerCopy(record))
+                      return
+                    }
+                    // Already revoked or unreachable: still wipe locally (SR-19).
+                    log.warn('server revoke failed', { status: e instanceof BackendHttpError ? e.status : 0 })
+                  }
+                }
+                // forgetBackend closes the chat socket and wipes drafts too (every removal path).
+                await forgetBackend(record)
+                router.replace('/')
+              } catch (e) {
+                showDialog('Not unpaired', keyErrorCode(e) === 'error' ? 'Something went wrong.' : keyErrorMessage(e))
+              } finally {
+                setBusy(false)
+              }
+            })()
+          }
+        }
+      ])
+    })()
   }
 
   return (
@@ -176,11 +253,26 @@ export default function BackendDetail() {
           </Text>
         </View>
         {record.displayName ? <Text style={st.host}>{host}</Text> : null}
-        <StatusBadge status={record.status} />
+        {record.status === 'pending' ? (
+          <Chip text={waitingChip(record.approver ?? 'owner')} tone="warn" dot />
+        ) : (
+          <StatusBadge status={record.status} />
+        )}
       </View>
 
       {/* HQ D11 (spec 3.1, AC-90, SR-45): the seat, in words, before anything else on the screen. */}
-      {record.status === 'revoked' ? (
+      {/* AC-104: a recovery phone waits 72 h for nobody. Show the countdown, not an error. */}
+      {record.status === 'pending' ? (
+        isPendingRecovery ? (
+          <>
+            <Notice>
+              {`This phone is recovering ${record.business || host}. There is no active owner phone right now, so this one becomes the owner phone on ${whenLabel(record.pendingUntil ?? record.pairedAt)}, automatically.`}
+            </Notice>
+            <Button title="Check now" kind="secondary" onPress={() => void checkRecovery()} busy={busy} />
+            {recoveryNotice ? <Notice tone={recoveryNotice.tone}>{recoveryNotice.text}</Notice> : null}
+          </>
+        ) : null
+      ) : record.status === 'revoked' ? (
         <Notice tone="error">The backend revoked this phone, and its keys have been deleted. Remove it here, then pair again if you still need it.</Notice>
       ) : record.role === 'viewer' ? (
         <ReadOnlyBar />
@@ -260,7 +352,7 @@ export default function BackendDetail() {
 
       {caps?.integrations ? <IntegrationsCard integrations={caps.integrations} /> : null}
 
-      {record.status !== 'revoked' ? (
+      {record.status === 'active' ? (
         <>
           <View style={st.stack}>
             <Button title="Check connection" kind="secondary" onPress={() => void check()} busy={checking} />
@@ -283,7 +375,12 @@ export default function BackendDetail() {
         </>
       ) : null}
 
-      <Button title={record.status === 'revoked' ? 'Remove from this phone' : 'Unpair this phone'} kind="danger" onPress={unpair} busy={busy} />
+      <Button
+        title={record.status === 'revoked' ? 'Remove from this phone' : isPendingRecovery ? 'Cancel recovery' : 'Unpair this phone'}
+        kind="danger"
+        onPress={unpair}
+        busy={busy}
+      />
     </DetailScreen>
   )
 }

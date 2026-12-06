@@ -1,0 +1,124 @@
+# Personal HQ dev backend: your own Hermes + the hq connector, reachable by your phone over HTTPS.
+# Drive it with bin/dev-backend (up / pair / devices / doctor / status / logs / down / reset); the
+# script sets HQ_HOST from the tunnel before it starts hermes and edge. docs/CONTRIBUTING.md has the
+# walkthrough; dev-backend/local/README.md has the details.
+#
+#   phone --https--> Cloudflare tunnel --http--> edge (Caddy, HQ allowlist) --> hermes:9119
+#                                                                              stub-llm:8080
+#
+# No published ports, no bind mounts, no Docker socket, no privileged mode. All state (paired
+# devices, sessions, config) lives in the named volume `hermes-data`; `bin/dev-backend reset` drops it.
+# Keys go in dev-backend/local/.env (gitignored; see .env.example), never in this file.
+name: hq-devlocal
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  privileged: false
+  restart: "no"   # bin/dev-backend up is the only start path (a restarted quick tunnel gets a new hostname)
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  hermes:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: dev-backend/local/hermes/Dockerfile
+    image: hq-devlocal-hermes:local
+    command: ["gateway", "run"]
+    # s6-overlay needs exactly these five for its bootstrap (UID remap, chown, privilege drop).
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2.0
+    pids_limit: 512
+    environment:
+      HERMES_DASHBOARD: "1"
+      HERMES_DASHBOARD_HOST: "0.0.0.0"   # inside the compose network only; nothing is published
+      HERMES_DASHBOARD_PORT: "9119"
+      S6_BEHAVIOUR_IF_STAGE2_FAILS: "2"  # a refusing boot hook stops the container
+      HQ_HOST: ${HQ_HOST:-}   # set by bin/dev-backend up from the tunnel
+      HQ_MODEL_MODE: ${HQ_MODEL_MODE:-stub}
+      HQ_MODEL: ${HQ_MODEL:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - type: volume
+        source: hermes-data
+        target: /opt/data
+    expose: ["9119"]
+    depends_on: [stub-llm]
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:9119/api/status', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # Canned-reply model (no key, no cost). Same image as hermes. Idle when HQ_MODEL_MODE is not stub.
+  stub-llm:
+    <<: *hardening
+    image: hq-devlocal-hermes:local
+    pull_policy: never   # built by the hermes service
+    entrypoint: ["/opt/hermes/.venv/bin/python"]
+    command: ["/opt/hq/local/stub_server.py"]
+    user: "65534:65534"
+    read_only: true
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    expose: ["8080"]
+
+  edge:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: local/edge/Dockerfile
+    image: hq-devlocal-edge:local
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /data:size=4m,uid=65534,gid=65534,mode=0700
+      - /config:size=4m,uid=65534,gid=65534,mode=0700
+      - /var/log/caddy:size=64m,uid=65534,gid=65534,mode=0700
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    environment:
+      HQ_HOST: ${HQ_HOST:-}   # set by bin/dev-backend up from the tunnel
+    expose: ["8080"]
+    depends_on: [hermes]
+
+  # Default: a Cloudflare quick tunnel (no account). New random *.trycloudflare.com hostname on
+  # every start, so the phone re-pairs after each `bin/dev-backend up` that restarts it.
+  tunnel:
+    <<: *hardening
+    image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
+    profiles: [quick]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://edge:8080"]
+    read_only: true
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+
+  # Optional: a named Cloudflare tunnel with a stable hostname (no re-pairing). Set HQ_HOST and
+  # TUNNEL_TOKEN in .env; route the hostname to http://edge:8080 in the Cloudflare dashboard.
+  tunnel-named:
+    <<: *hardening
+    image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
+    profiles: [named]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    read_only: true
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+
+volumes:
+  hermes-data:

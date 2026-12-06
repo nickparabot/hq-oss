@@ -24,7 +24,7 @@ import type { Live } from '../chat/runtime'
 import { buildInbox, combineInbox, type InboxEntry, type InboxItem } from '../decisions/inbox'
 import { ApprovalLog } from '../decisions/local'
 import { refreshRemote, useRemoteInboxes } from '../decisions/remote'
-import { answerKanban, loadLocal, refreshKanban, refreshQuestions, useDecisions } from '../decisions/store'
+import { answerKanban, loadLocal, refreshKanban, refreshOffers, refreshQuestions, useDecisions } from '../decisions/store'
 import { eventPath } from '../push/links'
 import { refreshState as refreshPush, setOpenCount, usePushStatus } from '../push/runtime'
 import { showNotifyCard } from '../ui/notify-card'
@@ -57,7 +57,7 @@ export function useNeedsYou(record: BackendRecord, all: BackendRecord[], live: L
 
   const refresh = useCallback(async () => {
     setNow(Date.now())
-    await Promise.allSettled([loadLocal(), live.sync(), refreshKanban(record), refreshQuestions(record), refreshBackends(), refreshRemote(all, record.id), refreshPush()])
+    await Promise.allSettled([loadLocal(), live.sync(), refreshKanban(record), refreshQuestions(record), refreshOffers(record), refreshBackends(), refreshRemote(all, record.id), refreshPush()])
     setNow(Date.now())
   }, [live, record, all])
 
@@ -72,7 +72,7 @@ export function useNeedsYou(record: BackendRecord, all: BackendRecord[], live: L
   }, [])
 
   const titles = new Map([...sessions.values()].map((s) => [s.id, s.title]))
-  const view = buildInbox({ requests, kanban: d.kanban, questions: d.questions, sessionTitles: titles, snoozes: d.snoozes, now })
+  const view = buildInbox({ requests, kanban: d.kanban, questions: d.questions, offers: d.offers, sessionTitles: titles, snoozes: d.snoozes, now })
   const today = ApprovalLog.today(d.approvals, now)
   // Backends whose REST inbox isn't available (older connector, route not on the edge allowlist)
   // still show their needs_input count from the registry, with Switch.
@@ -97,6 +97,8 @@ export function useNeedsYou(record: BackendRecord, all: BackendRecord[], live: L
   const card = showNotifyCard({ supported: push.support.ok, permission: push.permission, activeBackends: activeCount, dismissedAt: push.book?.promptDismissedAt ?? null, now })
 
   const open = (item: InboxItem) => router.push({ pathname: '/decision/[backend]/[key]', params: { backend: record.id, key: item.key } })
+  /** An offer's row and its Accept both open the offer's own screen (spec §7.2: no detail-first gate). */
+  const openOffer = (item: InboxItem) => router.push({ pathname: '/decision/[backend]/[key]', params: { backend: record.id, key: item.key } })
   const deny = async (r: HeldRequest) => {
     const out = await live.requests.refuse(r.id)
     if (out === 'delivered') toast(r.kind === 'approval' ? 'Denied.' : 'Cancelled.')
@@ -141,6 +143,7 @@ export function useNeedsYou(record: BackendRecord, all: BackendRecord[], live: L
     sessions,
     count,
     open,
+    openOffer,
     deny,
     quick,
     quickKanban,

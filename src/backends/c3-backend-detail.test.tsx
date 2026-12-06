@@ -2,12 +2,14 @@
  * C3 on the backend detail screen: the AC-14 notice, the Integrations card (on/off, repo and app
  * names only) and the gateway contract fact (AC-63).
  */
-import { render, screen } from '@testing-library/react-native'
+import { act, fireEvent, render, screen } from '@testing-library/react-native'
 
 import { createSoftDeviceKey, type SoftDeviceKey } from '../testing/soft-device-key'
 import { aliasFor } from '../pairing/key-api'
 import BackendDetail from '../../app/backend/[id]/index'
 import { clearCompatCache } from '../ui/compat-gate'
+import * as dialogStore from '../ui/dialog-store'
+import { whenLabel } from '../ui/visa-pair'
 import { backendStore } from './index'
 import type { BackendRecord } from './store'
 
@@ -195,5 +197,107 @@ describe('backend detail: the Visa seat on this phone', () => {
     await openAs({})
     expect(await screen.findByText(/full operator access/)).toBeTruthy()
     expect(screen.queryByLabelText(/^Your role:/)).toBeNull()
+  })
+})
+
+describe('backend detail: pending recovery and last-owner unpair guard (AC-104)', () => {
+  const PENDING_UNTIL = 1_800_259_200
+
+  async function openPending(over: Partial<BackendRecord>) {
+    const rec = await pairedRecord({
+      status: 'pending',
+      role: 'owner',
+      business: 'Muchiround',
+      pendingUntil: PENDING_UNTIL,
+      ...over
+    })
+    mockParams.id = rec.id
+    await render(<BackendDetail />)
+    return rec
+  }
+
+  it('pending recovery shows Recovery in progress chip, recovery copy, Check now, Cancel recovery, and hides active-only actions', async () => {
+    await openPending({ approver: 'recovery' })
+    expect(await screen.findByText('Recovery in progress')).toBeTruthy()
+    expect(screen.queryByText('Waiting for confirmation')).toBeNull()
+    expect(
+      screen.getByText(
+        `This phone is recovering Muchiround. There is no active owner phone right now, so this one becomes the owner phone on ${whenLabel(PENDING_UNTIL)}, automatically.`
+      )
+    ).toBeTruthy()
+    expect(screen.getByText('Check now')).toBeTruthy()
+    expect(screen.getByText('Cancel recovery')).toBeTruthy()
+    expect(screen.queryByText('Unpair this phone')).toBeNull()
+    expect(screen.queryByText('Check connection')).toBeNull()
+    expect(screen.queryByText(/^Devices on /)).toBeNull()
+  })
+
+  it('Check now distinguishes 401 still-waiting from network error', async () => {
+    await openPending({ approver: 'recovery' })
+    await screen.findByText('Check now')
+
+    fetchMock.mockImplementationOnce(async () => reply(401, { detail: 'pending' }))
+    await act(async () => {
+      fireEvent.press(screen.getByText('Check now'))
+    })
+    expect(
+      await screen.findByText(`Still waiting. This phone becomes the owner phone on ${whenLabel(PENDING_UNTIL)}.`)
+    ).toBeTruthy()
+
+    fetchMock.mockImplementationOnce(async () => {
+      throw new Error('offline')
+    })
+    await act(async () => {
+      fireEvent.press(screen.getByText('Check now'))
+    })
+    expect(await screen.findByText('Could not reach the backend. Try again when you have a connection.')).toBeTruthy()
+  })
+
+  it('pending non-recovery shows its waiting chip and does not show recovery notice or active-only actions', async () => {
+    await openPending({ approver: 'owner' })
+    expect(await screen.findByText('Waiting for the owner')).toBeTruthy()
+    expect(screen.queryByText(/This phone is recovering/)).toBeNull()
+    expect(screen.queryByText('Check now')).toBeNull()
+    expect(screen.queryByText('Check connection')).toBeNull()
+    expect(screen.getByText('Unpair this phone')).toBeTruthy()
+  })
+
+  it('Cancel recovery opens confirmation dialog with recovery-specific copy', async () => {
+    const spy = jest.spyOn(dialogStore, 'showDialog')
+    await openPending({ approver: 'recovery' })
+    await screen.findByText('Cancel recovery')
+    await act(async () => {
+      fireEvent.press(screen.getByText('Cancel recovery'))
+    })
+    expect(spy).toHaveBeenCalledWith(
+      'Cancel recovery?',
+      "This stops the 72-hour recovery and deletes this phone's pending keys. If you still need this phone, you'll have to start recovery again.",
+      expect.any(Array)
+    )
+    spy.mockRestore()
+  })
+
+  it('last owner phone unpair refusal uses "Can\'t unpair this phone" and updated copy', async () => {
+    const spy = jest.spyOn(dialogStore, 'showDialog')
+    const rec = await pairedRecord({ role: 'owner', business: 'Muchiround' })
+    mockParams.id = rec.id
+    fetchMock.mockImplementation(async (url: string) =>
+      url === CAPS_URL
+        ? reply(200, ON)
+        : url.endsWith('/devices')
+          ? reply(200, { devices: [{ id: rec.deviceId, status: 'active', role: 'owner' }] })
+          : reply(200, {})
+    )
+    await render(<BackendDetail />)
+    await screen.findByText('Unpair this phone')
+    await act(async () => {
+      fireEvent.press(screen.getByText('Unpair this phone'))
+    })
+    expect(spy).toHaveBeenCalledWith(
+      "Can't unpair this phone",
+      'This is the only phone that can approve new phones for Muchiround. Set up another owner phone and approve it from this one first.\n\n' +
+        'If this phone is lost or wiped, set up a new phone: it becomes the owner phone after 72 hours, automatically.'
+    )
+    spy.mockRestore()
   })
 })

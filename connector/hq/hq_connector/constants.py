@@ -68,9 +68,13 @@ PAIR_VISA_CHALLENGE_PATH = f"{API_PREFIX}/pair/visa/challenge"
 VISA_CHALLENGE_TTL_S = 300  # SR-38: single use, <= 5 min
 VISA_CHALLENGE_BYTES = 32
 VISA_OPEN_CHALLENGES_MAX = 200  # outstanding (unexpired, unused) challenges per tenant
-OPS_CONFIRM_WINDOW_S = 1800  # first owner phone: ops confirm after a voice check (Q-3a), 30 min
+OPS_CONFIRM_WINDOW_S = 1800  # break-glass CLI pairing and app/connector version skew; no longer on the self-serve first-owner path (PO-1 auto-adopts; 30 min)
 OWNER_APPROVAL_WINDOW_S = 600  # staff/viewer/next owner phone: owner device approves, 10 min
 VISA_PENDING_MAX = 3  # SR-42: at most 3 pending Visa requests per tenant
+# AC-104: owner recovery by the Visa account (fresh MFA + org role) waits this long, so a stolen
+# Visa session alone cannot take a business over without the real owner noticing (ops is told at
+# T0 and T+recovery). Restarting the clock is always possible, so the delay can only grow.
+RECOVERY_DELAY_S = 72 * 3600
 VISA_CHALLENGES_PER_MIN = 60  # process-wide
 VISA_REDEEM_GLOBAL_PER_MIN = 60  # process-wide, as /pair/redeem
 VISA_REDEEM_PER_SUB_PER_MIN = 10  # per Visa sub, as /pair/redeem per pairing

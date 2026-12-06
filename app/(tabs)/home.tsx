@@ -33,7 +33,7 @@ import { ageText, SOURCE_LABEL, remoteLabel, type InboxEntry, type InboxItem } f
 import { snoozeHour, snoozeMorning } from '../../src/decisions/local'
 import { OFFLINE_DECISION, snooze } from '../../src/decisions/store'
 import { ago } from '../../src/backends/registry'
-import { AutomationsRow, ChatRow, ChatsHeader, ChatsSkeleton, Greeting, GroupLabel, NeedsYouHeader, NeedsYouSummary, PinnedAgents, SearchField, ShowAllRow } from '../../src/home/home-view'
+import { AutomationsRow, ChatRow, ChatsHeader, ChatsSkeleton, Greeting, GroupLabel, NeedsYouHeader, NeedsYouSummary, OfferRow, OffersGroupRow, PinnedAgents, SearchField, ShowAllRow } from '../../src/home/home-view'
 import { automationsByProfile, classify, homeLayout, untitled, type AutomationsSummary, type ListedSession } from '../../src/home/automations'
 import { useChatMarks } from '../../src/home/chat-marks'
 import type { ProfileSummary } from '../../src/chat/api'
@@ -51,6 +51,7 @@ import { ProjectMark, ProjectsStrip, ProjectTagMark, useProjectSheets } from '..
 import { pushTransport } from '../../src/platform/push'
 import { askPermission, dismissPrompt } from '../../src/push/runtime'
 import { Notice } from '../../src/ui'
+import { evidenceLine, parseOffer, type Offer } from '../../src/offers/offer'
 import { BackendCapsule, BackendDot, useSelectedBackend } from '../../src/ui/backend-switcher'
 import { FloatingHeader, PillButton, useFloatingHeaderInset } from '../../src/ui/buttons'
 import { CompatMessage, useBackendCompat } from '../../src/ui/compat-gate'
@@ -514,6 +515,16 @@ function NeedsYou({ model: m, record, all, live, onSnooze }: { model: NeedsYouMo
   const s = useThemedStyles(styles)
   const backendLabel = backendName(record)
   const link = useLinkStatus(live.conn)
+  // Offers above three collapse to one row (AC-OF-3); a tap expands. Purely a view choice.
+  const [offersOpen, setOffersOpen] = useState(false)
+
+  const offerOf = (e: InboxEntry): Offer | null => (e.type === 'local' ? (e.item.offerPayload ?? null) : parseOffer(e.item.offer))
+  const offerEntries = m.combined.offers
+  const offersCollapsed = offerEntries.length > 3 && !offersOpen
+  const openOfferEntry = (e: InboxEntry) => {
+    if (e.type === 'local') return m.openOffer(e.item)
+    router.push({ pathname: '/decision/[backend]/[key]', params: { backend: e.backendId, key: `offer:${(offerOf(e) ?? { id: '' }).id}` } })
+  }
 
   const entry = (e: InboxEntry): ReactNode => {
     if (e.type === 'local') return localCard(e.item)
@@ -623,6 +634,33 @@ function NeedsYou({ model: m, record, all, live, onSnooze }: { model: NeedsYouMo
         {shownHigh.map(entry)}
         {shownOther.length ? <GroupLabel title="Questions and requests" count={m.combined.other.length} /> : null}
         {shownOther.map(entry)}
+        {/* Offers: the third group (spec O-1), never in the badge or the T1 count. */}
+        {offerEntries.length > 0 && !folded ? (
+          offersCollapsed ? (
+            <OffersGroupRow count={offerEntries.length} subtitle={(offerOf(offerEntries[0]) ?? null)?.ask ?? ''} onPress={() => setOffersOpen(true)} />
+          ) : (
+            <>
+              <GroupLabel title="Offers" count={offerEntries.length} />
+              {offerEntries.map((e) => {
+                const o = offerOf(e)
+                if (!o) return null
+                return (
+                  <OfferRow
+                    key={e.key}
+                    profile={o.profile}
+                    ask={o.ask}
+                    why={o.why}
+                    evidence={evidenceLine(o)}
+                    snoozed={o.state === 'snoozed'}
+                    onAccept={() => openOfferEntry(e)}
+                    onOpen={() => openOfferEntry(e)}
+                    testID={`offer-${o.id}`}
+                  />
+                )
+              })}
+            </>
+          )
+        ) : null}
         {!folded && cards > NEEDS_YOU_CAP ? <ShowAllRow total={cards} all={fold.showAll} onPress={() => fold.setShowAll(!fold.showAll)} /> : null}
         {empty ? (
           <EmptyState

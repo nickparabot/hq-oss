@@ -1,0 +1,185 @@
+# HQ managed tenant: one Hermes per customer (D10, R-TENANT-1, Security addendum 2).
+#
+# Deployed as a Coolify "Docker Compose" application from this repo (base directory /deploy/tenant,
+# compose file /compose.yaml), one application per tenant, by deploy/tenant/bin/tenant-new.
+# docs/runbooks/tenant-host.md is the playbook; it records what was actually run.
+#
+# Settings come from the Coolify application's envs (all runtime-only, see tenant-new):
+#   HQ_TENANT_HOST        the tenant's HQ hostname (= dashboard.public_url = hq.public_origin)
+#   HQ_TENANT_UID         agent UID inside the container, distinct per tenant, never 10000
+#   HQ_TENANT_TZ          IANA zone for cron and the agent clock (default Africa/Harare)
+#   HQ_TENANT_MODEL_MODE  stub | openrouter
+#   HQ_TENANT_MODEL       OpenRouter model id (openrouter mode)
+#   HQ_TENANT_SLUG        tenant slug (informational: names the tenant in Coolify's env list; the
+#                         allocation itself lives in the operator's registry and in the values below)
+#   HQ_TENANT_STACK_NET   docker network name      (hqt-tenant, or hqt-tenant-<slug>)
+#   HQ_TENANT_STACK_BRIDGE  host bridge name       (hqt<n>, <= 15 chars)
+#   HQ_TENANT_SUBNET      10.201.(2n+1).0/24
+#   HQ_TENANT_IP_RANGE    10.201.(2n+1).128/25     (dynamic pool; hermes is outside it)
+#   HQ_TENANT_GATEWAY     10.201.(2n+1).1
+#   HQ_TENANT_HERMES_IP   10.201.(2n+1).10         (the source the host firewall keys on)
+# The Coolify-side pair of each tenant (10.201.(2n+2).0/24 on bridge hqt<n>c) is not a compose input:
+# bin/tenant-firewall-conf renders it into the host firewall's conf straight from the registry.
+#   OPENROUTER_API_KEY    per-tenant key, runtime-only + shown-once in Coolify (prod-Coolify TEST
+#                         only, Anton condition 3). On the dedicated VPS it lives in /opt/data/.env.
+#
+# Never in this file (tests/test_template.py enforces it in bin/ci): ports:, privileged, host
+# network/pid/ipc/userns, devices, bind mounts, the Docker socket, cap_add beyond the five below,
+# secrets in environment:, any *_ALLOW_ALL_USERS, dashboard basic auth.
+#
+# Networks (cards t_c05cd835 + t_404e34cf, runbook "Firewall"). Coolify 4.5.3 adds its own stack
+# network (named after the application uuid, which its Traefik joins) to every service, renders it
+# `external: true` and nulls each service's entry for it, so its subnet and the hermes address cannot
+# be pinned from here. So the stack declares ONE network of its own, `hqt`, whose name, bridge,
+# subnet, dynamic range, gateway and hermes address are ALL per-tenant envs written by bin/tenant-new
+# from the tenant's allocation (bin/_tenantlib.py network_plan): 10.201.(2n+1).0/24 + bridge hqt<n>.
+# Coolify's network is pre-created by bin/tenant-firewall-coolify.sh as an INTERNAL bridge
+# (10.201.(2n+2).0/24, hqt<n>c), so hermes's only default route is hqt<n> and the host firewall can
+# key every rule on source HQ_TENANT_HERMES_IP.
+# "Connect to predefined network" stays OFF so the shared `coolify` network is never attached.
+# Only `edge` gets a Coolify domain.
+# N tenants share one host (D10 / R-TENANT-1): no literal may appear below, or the second tenant's
+# deploy dies on "a network with name ... exists but was not created for project ..." and
+# "Address already in use". tests/test_template.py renders this file for several tenants and proves
+# the values differ per tenant; the runbook records the allocation table.
+
+services:
+  hermes:
+    build:
+      context: ../..
+      dockerfile: deploy/tenant/Dockerfile
+    command: ["gateway", "run"]
+    restart: unless-stopped
+    # s6-overlay needs exactly these five for its bootstrap (UID remap, chown, privilege drop);
+    # the agent itself then runs with CapEff 0 (addendum 2 section 2.2).
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    # Prod-Coolify test sizing (card t_1fe7701c). The dedicated VPS sizes from the measured figures.
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 0.5
+    pids_limit: 512
+    environment:
+      HERMES_UID: ${HQ_TENANT_UID:-20001}
+      HERMES_GID: ${HQ_TENANT_UID:-20001}
+      HERMES_DASHBOARD: "1"
+      HERMES_DASHBOARD_HOST: "0.0.0.0"
+      HERMES_DASHBOARD_PORT: "9119"
+      # Fail closed: a failed cont-init hook (03-hq-tenant refusing an unsafe config) stops the
+      # container instead of starting the agent half-configured.
+      S6_BEHAVIOUR_IF_STAGE2_FAILS: "2"
+      HQ_TENANT_HOST: ${HQ_TENANT_HOST:?set HQ_TENANT_HOST}
+      HQ_TENANT_TZ: ${HQ_TENANT_TZ:-Africa/Harare}
+      HQ_TENANT_MODEL_MODE: ${HQ_TENANT_MODEL_MODE:-stub}
+      HQ_TENANT_MODEL: ${HQ_TENANT_MODEL:-}
+      HQ_TENANT_STUB_URL: http://stub-llm:8080/v1
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    volumes:
+      - type: volume
+        source: hermes-data
+        target: /opt/data
+    networks:
+      hqt:
+        ipv4_address: ${HQ_TENANT_HERMES_IP:?set HQ_TENANT_HERMES_IP}
+    expose:
+      - "9119"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:9119/api/status', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  edge:
+    build:
+      context: ./edge
+      dockerfile: Dockerfile
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /data:size=4m,uid=65534,gid=65534,mode=0700
+      - /config:size=4m,uid=65534,gid=65534,mode=0700
+      - /var/log/caddy:size=64m,uid=65534,gid=65534,mode=0700
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    environment:
+      HQ_TENANT_HOST: ${HQ_TENANT_HOST:?set HQ_TENANT_HOST}
+    networks:
+      - hqt
+    expose:
+      - "8080"
+    depends_on:
+      - hermes
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      # Any other Host gets the edge's own bare 404: proves Caddy is up without touching hermes.
+      test: ["CMD-SHELL", "wget -q -O /dev/null --header 'Host: health.invalid' http://127.0.0.1:8080/ 2>&1 | grep -q ' 404 '"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Canned-reply model for a tenant with no model key yet. Same image as hermes (no extra pull),
+  # its own process, no volume. Idle in openrouter mode; tenant-new stops it there.
+  stub-llm:
+    build:
+      context: ../..
+      dockerfile: deploy/tenant/Dockerfile
+    # Not `command: []`: Coolify 4.5.3 renders an empty list as an invalid value and the build fails
+    # ("services.stub-llm.command must be a null"). The script is the command instead.
+    entrypoint: ["/opt/hermes/.venv/bin/python"]
+    command: ["/opt/hq/tenant/stub_llm_server.py"]
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    privileged: false
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    networks:
+      - hqt
+    expose:
+      - "8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  hermes-data:
+
+networks:
+  hqt:
+    name: ${HQ_TENANT_STACK_NET:?set HQ_TENANT_STACK_NET}
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: ${HQ_TENANT_STACK_BRIDGE:?set HQ_TENANT_STACK_BRIDGE}
+    ipam:
+      config:
+        - subnet: ${HQ_TENANT_SUBNET:?set HQ_TENANT_SUBNET}
+          ip_range: ${HQ_TENANT_IP_RANGE:?set HQ_TENANT_IP_RANGE}
+          gateway: ${HQ_TENANT_GATEWAY:?set HQ_TENANT_GATEWAY}

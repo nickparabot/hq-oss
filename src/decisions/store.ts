@@ -13,6 +13,7 @@ import type { RequestCenter } from '../chat/requests'
 import { approveOnce, type ApproveContext, type ApproveResult } from './approve'
 import { answerNeedsInput, listNeedsInput, type KanbanAnswerProgress, type KanbanAnswerResult, type NeedsInputItem } from './kanban'
 import { deliverAnswer, OFFLINE_QUESTION, parseQuestionList, type DeliverResult, type OpenQuestion } from './questions'
+import { clientRef, deliverOfferAnswer, OFFLINE_OFFER, parseOfferList, type DeclineReason, type Offer, type OfferDeliverResult } from '../offers/offer'
 import { ApprovalLog, SnoozeBook, type Snooze } from './local'
 import { contentCache } from '../storage/content'
 
@@ -27,6 +28,9 @@ interface DecisionsState {
   /** 1a: the foreground backend's open blocking questions (Inbox + the decision screen). */
   questions: OpenQuestion[]
   questionsError: string | null
+  /** Offer cards (spec §8.1): the open and snoozed offers for the foreground backend. */
+  offers: Offer[]
+  offersError: string | null
   kanbanError: string | null
   kanbanLoading: boolean
   /** AC-57: epoch ms of the offline copy shown (the backend couldn't be reached), else null. */
@@ -39,7 +43,7 @@ interface DecisionsState {
   invalidated: string[]
 }
 
-let state: DecisionsState = { backendId: null, kanban: [], questions: [], questionsError: null, kanbanError: null, kanbanLoading: false, kanbanStaleAt: null, kanbanFailed: {}, snoozes: {}, approvals: [], invalidated: [] }
+let state: DecisionsState = { backendId: null, kanban: [], questions: [], questionsError: null, offers: [], offersError: null, kanbanError: null, kanbanLoading: false, kanbanStaleAt: null, kanbanFailed: {}, snoozes: {}, approvals: [], invalidated: [] }
 const listeners = new Set<() => void>()
 const progress = new Map<string, KanbanAnswerProgress>()
 
@@ -54,7 +58,7 @@ onBackendWiped((id) => {
   if (state.invalidated.includes(id)) set({ invalidated: state.invalidated.filter((x) => x !== id) })
   if (state.backendId !== id) return
   progress.clear()
-  set({ backendId: null, kanban: [], questions: [], questionsError: null, kanbanFailed: {}, kanbanError: null, kanbanLoading: false, kanbanStaleAt: null })
+  set({ backendId: null, kanban: [], questions: [], questionsError: null, offers: [], offersError: null, kanbanFailed: {}, kanbanError: null, kanbanLoading: false, kanbanStaleAt: null })
 })
 
 /** AC-57: what an offline answer says. Nothing is queued. */
@@ -96,7 +100,7 @@ export async function unsnooze(key: string): Promise<void> {
 // ------------------------------------------------------------------ Kanban needs_input
 
 export async function refreshKanban(record: BackendRecord): Promise<void> {
-  if (state.backendId !== record.id) set({ backendId: record.id, kanban: [], questions: [], questionsError: null, kanbanFailed: {}, kanbanError: null, kanbanStaleAt: null })
+  if (state.backendId !== record.id) set({ backendId: record.id, kanban: [], questions: [], questionsError: null, offers: [], offersError: null, kanbanFailed: {}, kanbanError: null, kanbanStaleAt: null })
   set({ kanbanLoading: true })
   try {
     const items = await listNeedsInput(clientFor(record))
@@ -152,7 +156,7 @@ export function kanbanCommented(item: Pick<NeedsInputItem, 'board' | 'taskId'>):
  * 404; that is "no questions", not an error the user should see.
  */
 export async function refreshQuestions(record: BackendRecord): Promise<void> {
-  if (state.backendId !== record.id) set({ backendId: record.id, kanban: [], questions: [], questionsError: null, kanbanFailed: {}, kanbanError: null, kanbanStaleAt: null })
+  if (state.backendId !== record.id) set({ backendId: record.id, kanban: [], questions: [], questionsError: null, offers: [], offersError: null, kanbanFailed: {}, kanbanError: null, kanbanStaleAt: null })
   try {
     const raw = await clientFor(record).questions()
     if (state.backendId !== record.id) return
@@ -171,6 +175,42 @@ export async function answerQuestion(record: BackendRecord, q: OpenQuestion, cho
   if (r.status === 'offline') return { status: 'failed', error: OFFLINE_QUESTION }
   if (r.status === 'delivered' || r.status === 'superseded') {
     set({ questions: state.questions.filter((x) => x.id !== q.id) })
+  }
+  return r
+}
+
+// ------------------------------------------------------------------ offer cards
+
+/**
+ * The foreground backend's open and snoozed offers (spec §8.1). A connector without the offers
+ * routes answers 404/403; that is "no offers", not an error the user should see.
+ */
+export async function refreshOffers(record: BackendRecord): Promise<void> {
+  if (state.backendId !== record.id) set({ backendId: record.id, kanban: [], questions: [], questionsError: null, offers: [], offersError: null, kanbanFailed: {}, kanbanError: null, kanbanStaleAt: null })
+  try {
+    const raw = await clientFor(record).offers()
+    if (state.backendId !== record.id) return
+    set({ offers: parseOfferList(raw).offers, offersError: null })
+  } catch (error) {
+    const status = (error as { status?: unknown } | null)?.status
+    if (state.backendId !== record.id) return
+    set({ offers: status === 404 || status === 403 ? [] : state.offers, offersError: status === 404 || status === 403 ? null : "Couldn't load offers. Pull to retry." })
+  }
+}
+
+/** Answer an offer: record the decision, then deliver (the only resolve path, AC-OF-13). */
+export async function answerOffer(
+  record: BackendRecord,
+  o: Offer,
+  choice: 'accept' | 'decline' | 'snooze',
+  opts: { reason?: DeclineReason; note?: string; snooze?: 1 | 2 } = {}
+): Promise<OfferDeliverResult> {
+  const r = await deliverOfferAnswer(clientFor(record), o, choice, clientRef(o.id, Date.now()), opts)
+  if (r.status === 'offline') return { status: 'failed', error: OFFLINE_OFFER }
+  if (r.status === 'delivered' || r.status === 'superseded' || r.status === 'expired') {
+    // A snooze stays open (it reappears quietly); the store keeps it so the group's own rule reads
+    // its snoozed state. Every other terminal answer drops it from the list.
+    set({ offers: choice === 'snooze' ? state.offers : state.offers.filter((x) => x.id !== o.id) })
   }
   return r
 }

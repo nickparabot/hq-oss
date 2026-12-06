@@ -45,7 +45,7 @@ _PAIRING_ID_RE = re.compile(r"^[0-9A-Z]{8}$")
 _MAC_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")  # 32-byte HMAC-SHA256, base64url
 _ATH_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")  # SHA-256, base64url
 _CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")  # 32 bytes, base64url
-VISA_STAGES = ("challenge", "register")
+VISA_STAGES = ("challenge", "register", "link")  # SR-43: "link" = an existing paired device attests
 _RUNTIME_RECHECK_S = 30.0
 
 
@@ -215,6 +215,17 @@ class HqDeviceProvider(DashboardAuthProvider):
             raise TokenRejected("unknown_device", sub)
         if not verify_es256(device.key.public_key, parsed):
             raise TokenRejected("bad_signature", sub)
+        if device.status == "pending" and device.approver == "recovery":
+            # AC-104: this phone has been waiting out its 72 h and is saying hello. Activate it
+            # here, so no scheduler has to run on a self-hosted tenant, and let this same call
+            # through (the 401 below would otherwise keep it out forever).
+            for activated in self.store.activate_due_recovery(now=now, device_id=device.id):
+                _audit.audit("owner_recovery_completed", device_id=activated.id, label=activated.label,
+                             org=activated.visa_org, role=activated.role,
+                             until=activated.confirm_deadline(), at=now)
+                _log.error("hq-connector: owner_recovery_completed: org=%s device=%s deadline=%s at=%s",
+                           activated.visa_org, activated.id, activated.confirm_deadline(), now)
+            device = self.store.get_device(device.id) or device
         if device.status != "active":
             raise TokenRejected(f"device_{device.status}", sub)
         # Replay check last, so a forged token cannot burn a legitimate jti.

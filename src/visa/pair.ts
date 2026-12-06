@@ -13,7 +13,8 @@
  *      the phone first (F-2 generic org resource refused, F-3 organization_id == this org).
  *   5. POST pair/visa with hq-visa-pair+jwt {stage:"register", jwk:T, approval_jwk:A, name,
  *      nonce:c, ath:b64url(SHA-256(tenant token))}, body {visa_token, id_token}.
- *   6. 201 -> a PENDING record: approver "ops" (first owner phone, 30 min) or "owner" (10 min).
+ *   6. 201 -> a PENDING record: approver "ops" (first owner phone, 30 min), "owner" (10 min), or
+ *      "recovery" (the business has no active owner phone any more: AC-104, 72 h, no human step).
  *
  * `auth_stale` (the connector found the sign-in older than 5 min) re-runs steps 2-5 once with the
  * same keys (spec Flow 2: "silently re-runs sign-in once"); the challenge is burned on any reject.
@@ -45,6 +46,8 @@ export type VisaPairErrorCode =
   | 'not_member'
   | 'visa_disabled'
   | 'owner_not_enrolled'
+  // AC-104: a recovery phone is pending for 72 h; the code stays for older connectors that
+  // still answer 409 to a recovery (this app can then say the honest thing).
   | 'owner_recovery_unsupported'
   | 'key_already_registered'
   | 'challenge_unavailable'
@@ -81,7 +84,7 @@ export function visaPairErrorText(code: VisaPairErrorCode, business: string): st
     case 'owner_not_enrolled':
       return `${business} has no owner phone yet. The owner sets up her phone first, then she can approve yours.`
     case 'owner_recovery_unsupported':
-      return 'No phone of yours is left to approve this one. Contact Muchiround: they will check it\'s you.'
+      return `${business} has no owner phone any more, and this backend is too old to recover one on its own. The server needs its Muchiround HQ connector updated, then this will work.`
     case 'key_already_registered':
       return 'This phone key is already registered on that business. Try again.'
     case 'challenge_unavailable':
@@ -137,10 +140,17 @@ export interface PreparedVisaPairing {
 export interface VisaPairResult {
   record: BackendRecord
   role: VisaRole
-  approver: 'ops' | 'owner'
+  approver: PairApprover
   /** Unix seconds. */
   pendingUntil: number
 }
+
+/** Who the new phone waits for: Muchiround ops (first owner phone), an owner phone, or nobody
+ *  at all — a recovery (AC-104) activates by itself after 72 h. */
+export type PairApprover = 'ops' | 'owner' | 'recovery'
+
+/** AC-104: the connector's recovery delay, and the most the app will ever show as a countdown. */
+export const RECOVERY_DELAY_S = 72 * 3600
 
 /** What the approval key signs before set-up (client-side Class 3 gate; not sent). */
 export function visaConsentMessage(business: Business, jkt: string, name: string): Uint8Array {
@@ -324,11 +334,14 @@ export async function redeemVisaPairing(business: Business, prepared: PreparedVi
     if (typeof deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(deviceId)) throw new VisaPairError('server', 'bad device id')
     const role = ROLES.find((r) => r === body.role)
     if (!role) throw new VisaPairError('server', 'bad role')
-    const approver = body.approver === 'ops' ? 'ops' : body.approver === 'owner' ? 'owner' : null
+    const approver: PairApprover | null =
+      body.approver === 'ops' || body.approver === 'owner' || body.approver === 'recovery' ? body.approver : null
     if (!approver) throw new VisaPairError('server', 'bad approver')
     const t = now()
-    // Cap the window at the connector's longest (30 min, ops) even if the server says more.
-    const pendingUntil = typeof body.pending_until === 'number' && Number.isFinite(body.pending_until) ? Math.min(body.pending_until, t + 30 * 60) : t + 10 * 60
+    // Cap the window at the connector's longest (30 min) even if the server says more — except a
+    // recovery (AC-104), whose promise is 72 h.
+    const cap = approver === 'recovery' ? RECOVERY_DELAY_S + 300 : 30 * 60
+    const pendingUntil = typeof body.pending_until === 'number' && Number.isFinite(body.pending_until) ? Math.min(body.pending_until, t + cap) : t + (approver === 'recovery' ? cap : 10 * 60)
     const record: BackendRecord = {
       id: prepared.backendId,
       origin: business.origin,

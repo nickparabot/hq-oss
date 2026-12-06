@@ -1,0 +1,15 @@
+{
+  "generated_by": "generate_seed.py",
+  "version": "v1.1-mobile",
+  "rng_seed": 17,
+  "upcoming_week_start": "2026-11-02",
+  "past_week_start": "2026-10-26",
+  "counts": {
+    "bookings": 20,
+    "transactions": 25,
+    "customers": 30,
+    "addresses": 23
+  },
+  "fictional_clients": true,
+  "business_facts": "DEMO until intake-ayanda.md is answered"
+}

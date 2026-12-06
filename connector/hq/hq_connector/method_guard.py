@@ -42,6 +42,10 @@ serves a single request.
 
 Upstream follow-up (not required for B2): a real ``gateway_method`` veto hook in Hermes would make
 this a plugin instead of a pin on a private name. Filed in the PR description.
+
+The same registry seam also carries the P0 attribution spine: :func:`_guard_session_create` wraps
+``session.create`` so an HQ session gets its one ``session_org`` row while the transport still
+names the authenticated device (``sessions.user_id`` is the host owner's subject on v0.23.4).
 """
 from __future__ import annotations
 
@@ -58,6 +62,9 @@ _log = logging.getLogger("hq_connector")
 
 #: The one approval method that can resolve a room member's pending approval.
 APPROVAL_METHOD = "approval.respond"
+#: P0 attribution spine: the method that creates a session, where the transport identity is still
+#: the device that asked for it (``sessions.user_id`` is the host owner's subject on v0.23.4).
+SESSION_CREATE_METHOD = "session.create"
 #: HQ-RS-3 / AC-RM5b. ``groups.create`` and ``groups.disband`` are deliberately absent: Q-2 was
 #: answered 2a (the phone may create, rename and disband rooms).
 BLOCKED_METHODS = (
@@ -229,6 +236,40 @@ def _guard_approval_respond(server, inner):
     return handler
 
 
+def _guard_session_create(server, inner):
+    """P0 attribution spine: write one ``session_org`` row for an HQ session at creation.
+
+    The device comes from the transport identity the server stamped on the WS upgrade
+    (``tui_gateway.transport.current_transport().auth_identity``), never from RPC params, so a
+    client cannot name its own org. An observer: the reply is returned unchanged and no failure
+    here can break session creation.
+    """
+
+    def handler(rid, params):
+        out = inner(rid, params)
+        try:
+            provider, user_id = _identity()
+            result = out.get("result") if isinstance(out, dict) else None
+            # HQ-ness is the authenticated transport identity, never ``params["source"]``: a client
+            # can send any label it likes (``_resolve_session_source`` stores it verbatim), and a
+            # phone that says "cli" is still an hq-device. The device login names the org.
+            if provider == PROVIDER_NAME and isinstance(result, dict):
+                # The row keys on the STORED id: that is the id ``state.db`` and usage join on.
+                sid = str(result.get("stored_session_id") or result.get("session_id") or "")
+                device_id = _device_id(user_id)
+                if sid and device_id:
+                    from .orgs import attribute_created_session
+                    from .store import Store
+                    attribute_created_session(Store(), session_id=sid, device_id=device_id)
+        except Exception as exc:  # attribution must never break the caller
+            _log.warning("hq-connector: session attribution failed: %s", type(exc).__name__)
+        return out
+
+    handler._hq_attributed = True  # type: ignore[attr-defined]
+    handler._hq_wrapped = inner  # type: ignore[attr-defined]
+    return handler
+
+
 def _guard_blocked_method(server, name, inner):
     """HQ-RS-3 / AC-RM5b: an authority or peer method is never an hq-device act."""
 
@@ -271,6 +312,9 @@ def install_method_guard() -> bool:
             continue
         methods[name] = (_guard_approval_respond(server, inner) if name == APPROVAL_METHOD
                          else _guard_blocked_method(server, name, inner))
+    created = methods.get(SESSION_CREATE_METHOD)
+    if created is not None and not getattr(created, "_hq_attributed", False):
+        methods[SESSION_CREATE_METHOD] = _guard_session_create(server, created)
     if missing:
         # Not fatal: an older/newer gateway may not register every groups.* method. The approval
         # guard is the security-critical one and is checked below.
@@ -298,6 +342,7 @@ def guard_status() -> dict:
         return {"installed": False, "reason": "tui_gateway.server has no _methods registry"}
     return {
         "installed": getattr(methods.get(APPROVAL_METHOD), "_hq_guarded", False) is True,
+        "attributed": getattr(methods.get(SESSION_CREATE_METHOD), "_hq_attributed", False) is True,
         "guarded": [n for n in GUARDED_METHODS if getattr(methods.get(n), "_hq_guarded", False)],
         "missing": [n for n in GUARDED_METHODS if n not in methods],
     }

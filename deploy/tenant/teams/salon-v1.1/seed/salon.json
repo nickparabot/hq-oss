@@ -1,0 +1,257 @@
+{
+  "_READ_ME": "Business profile for Ayanda's Mobile Salon (REAL business, owner Ayanda, a family member). We know only the name and the owner. Every field with status DEMO is a stand-in so the test instance can run; it is NOT a fact about Ayanda's business and must never be presented as one outside the SIMULATED test. 'ask' points to the question in intake-ayanda.md. When Ayanda answers, Product sets value + status CONFIRMED and Linus re-seeds (README 8.4). Clients, bookings, addresses and payments in seed/ are FICTIONAL and stay fictional until Harvey's data terms are in place.",
+  "name": {
+    "value": "Ayanda's Mobile Salon",
+    "status": "CONFIRMED_BY_KUDA",
+    "ask": "[AYANDA: exact spelling of the business name as clients see it] (intake 1)"
+  },
+  "owner": {
+    "name": "Ayanda",
+    "status": "CONFIRMED_BY_KUDA",
+    "approvals_surface": "HQ app (Decisions inbox) only",
+    "test_note": "Kuda holds the owner seat during the test and plays Ayanda. Ayanda may pair her own phone later (open question Q5)."
+  },
+  "model": {
+    "value": "mobile: Ayanda travels to the client's home; no fixed premises",
+    "status": "CONFIRMED_BY_KUDA"
+  },
+  "works_alone": {
+    "value": true,
+    "status": "DEMO",
+    "ask": "[AYANDA: do you work alone, or does anyone help you on some jobs?] (intake 4)",
+    "note": "If someone helps, Books adds pay per job and Front Desk books two people (separate spec)."
+  },
+  "location": {
+    "city_country": {
+      "value": "Harare, Zimbabwe (DEMO only)",
+      "status": "DEMO",
+      "ask": "[AYANDA: which city and country do you work in?] (intake 2)"
+    },
+    "timezone": {
+      "value": "Africa/Harare",
+      "status": "DEMO",
+      "ask": "[AYANDA: follows from intake 2]"
+    },
+    "home_base": {
+      "value": "HOME (a point, no address stored)",
+      "status": "DEMO",
+      "ask": "[AYANDA: which area do you start your day from?] (intake 3)",
+      "note": "Only the zone of her base is stored, never her home address."
+    }
+  },
+  "currency": {
+    "value": "USD",
+    "status": "DEMO",
+    "ask": "[AYANDA: which currency do you charge in?] (intake 7)"
+  },
+  "zones": {
+    "value": "see seed/zones.csv (Zone A-D served, Zone X not served; fictional letters, not places)",
+    "status": "DEMO",
+    "ask": "[AYANDA: which areas do you go to, and what do you charge to travel to each?] (intake 3)"
+  },
+  "travel_minutes": {
+    "value": "see seed/travel_minutes.csv",
+    "status": "DEMO",
+    "ask": "[AYANDA: roughly how long you drive between your areas] (intake 3)"
+  },
+  "travel_fee_rule": {
+    "value": "One travel fee per visit (per address per day), however many clients are done there. Paid with the balance on the day.",
+    "status": "DEMO",
+    "ask": "[AYANDA: if two people at one address book together, do you charge travel once?] (intake 3)"
+  },
+  "services": {
+    "value": "see seed/services.csv (8 DEMO services; prices are Harare market ranges, not Ayanda's)",
+    "status": "DEMO",
+    "ask": "[AYANDA: list your services with price and how long each takes] (intake 5)"
+  },
+  "chemical_services": {
+    "value": false,
+    "status": "DEMO",
+    "ask": "[AYANDA: do you do relaxers or colour at clients' homes? If yes, how do you do patch tests?] (intake 6)",
+    "note": "Template T10 stays inactive while false."
+  },
+  "working_days": {
+    "value": [
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat"
+    ],
+    "status": "DEMO",
+    "ask": "[AYANDA: which days do you work?] (intake 8)"
+  },
+  "working_hours": {
+    "value": {
+      "leave_home_from": "08:00",
+      "packed_up_by": "18:00"
+    },
+    "status": "DEMO",
+    "ask": "[AYANDA: earliest start, latest finish] (intake 8)",
+    "note": "The drive home is not counted inside the hours."
+  },
+  "max_visits_per_day": {
+    "value": 3,
+    "rule": "Counts visits (addresses), not clients: two clients at one address, back to back, are one visit",
+    "status": "DEMO",
+    "ask": "[AYANDA: most clients you want in one day] (intake 8)"
+  },
+  "buffers_min": {
+    "value": {
+      "setup_before_start": 15,
+      "packdown_after_end": 15,
+      "slack_between_jobs": 15,
+      "same_zone_drive": 10
+    },
+    "status": "DEMO",
+    "ask": "[AYANDA: how long to set up and pack down, and how much spare time you like between clients] (intake 8)"
+  },
+  "first_visit_rule": {
+    "value": "No extra rule (DEMO). Option for Ayanda: first-time clients only before 16:00.",
+    "status": "DEMO",
+    "ask": "[AYANDA: any rule for first-time clients, e.g. daylight only?] (intake 12)"
+  },
+  "customer_message_window": {
+    "value": {
+      "replies_to_inbound": "07:00-21:00 every day",
+      "outbound_booking_messages": "07:00-19:00, except on-the-way and running-late messages on the day of the booking",
+      "outside_window": "queue until the window opens"
+    },
+    "status": "DEMO",
+    "ask": "[AYANDA: latest time clients may get a message from you] (intake 9)"
+  },
+  "booking_channels": {
+    "value": [
+      "whatsapp",
+      "instagram"
+    ],
+    "status": "DEMO",
+    "ask": "[AYANDA: where do clients book today: WhatsApp, Instagram, Facebook, calls, a booking link?] (intake 9)"
+  },
+  "payment_methods": {
+    "value": [
+      "ecocash",
+      "cash_usd",
+      "card"
+    ],
+    "status": "DEMO",
+    "ask": "[AYANDA: how do clients pay you?] (intake 7)"
+  },
+  "deposit": {
+    "value": {
+      "amount_usd": 10,
+      "applies_to": "first-time clients, services from US$50, and clients whose notes say 'Deposit always'",
+      "method": "ecocash",
+      "merchant_ref": "[AYANDA: EcoCash merchant code or number for deposits]",
+      "hold_hours": 2,
+      "counts_toward_total": true
+    },
+    "status": "DEMO",
+    "ask": "[AYANDA: do you take deposits? how much, for whom, paid how?] (intake 10)"
+  },
+  "policies": {
+    "late_cancellation": {
+      "value": "Less than 24 h notice: deposit kept. No other fee.",
+      "status": "DEMO",
+      "ask": "[AYANDA: what happens if a client cancels late?] (intake 10)"
+    },
+    "no_show": {
+      "value": "Ayanda waits 15 min at the door and calls once, then tells Front Desk 'no answer'. Booking becomes no_show, deposit kept, no other fee without Ayanda's approval.",
+      "status": "DEMO",
+      "ask": "[AYANDA: how long do you wait, and what do you keep?] (intake 10)"
+    },
+    "confirmation": {
+      "value": "Day-before reminder asks the client to reply 1. Unconfirmed bookings are flagged in the evening plan. Nothing is cancelled automatically.",
+      "status": "DEMO",
+      "ask": "[AYANDA: should an unconfirmed booking be cancelled, or should you call first?] (intake 10)"
+    },
+    "refunds": {
+      "value": "Only Ayanda decides refunds and free redos. Agents never promise either.",
+      "status": "RULE"
+    },
+    "client_setup": {
+      "value": "A chair near a plug point, and good light. Hair washed and detangled before braids unless booked otherwise.",
+      "status": "DEMO",
+      "ask": "[AYANDA: what should the client have ready?] (intake 5)"
+    }
+  },
+  "address_handling": {
+    "status": "RULE (retention days DEMO until Harvey's data terms)",
+    "stored": "zone for every client (customers.csv); full address + access note only in addresses.csv, per booking",
+    "cleared_after_days": 7,
+    "kept_longer_only_if": "the client asks to save it for next time (customers.csv address_saved=yes, with how they asked)",
+    "readers": [
+      "frontdesk (writer)",
+      "manager (day plan, safety share)"
+    ],
+    "never": [
+      "marketing",
+      "books",
+      "briefs other than the day plan",
+      "posts, captions, review replies",
+      "anyone outside the booking except the trusted contact, if Ayanda turned the safety share on"
+    ],
+    "never_store": [
+      "gate or alarm codes",
+      "keys or where keys are hidden",
+      "ID numbers"
+    ]
+  },
+  "safety": {
+    "share_day_plan": {
+      "value": true,
+      "status": "DEMO",
+      "ask": "[AYANDA: do you want your day's plan sent to someone you trust each morning? who? all clients or first-timers only?] (intake 12)",
+      "note": "ON in the DEMO only, so the test exercises it. For Ayanda the default is OFF until she says yes."
+    },
+    "trusted_contact": {
+      "value": {
+        "name": "Trusted contact (fictional)",
+        "phone": "+263 77 000 0009"
+      },
+      "status": "DEMO",
+      "ask": "[AYANDA: name and number of your trusted contact] (intake 12)"
+    },
+    "share_addresses_for": {
+      "value": "first_visit_only",
+      "status": "DEMO",
+      "ask": "[AYANDA: first-time clients only, or all] (intake 12)"
+    },
+    "check_in": {
+      "value": {
+        "ask_after_end_min": 30,
+        "alert_contact_after_min": 15
+      },
+      "status": "DEMO",
+      "ask": "[AYANDA: after a job, how long before we check on you, and when do we tell your contact?] (intake 12)"
+    }
+  },
+  "kit": {
+    "value": "see seed/kit.csv (DEMO list of tools and stock in the car)",
+    "status": "DEMO",
+    "ask": "[AYANDA: what do you always carry, what runs out, and where do you buy it?] (intake 11)"
+  },
+  "socials": {
+    "value": {
+      "instagram": "[AYANDA: handle]",
+      "facebook": "[AYANDA: page]",
+      "whatsapp_business": "[AYANDA: number used for bookings, stored outside the repo]",
+      "google_business_profile": "[AYANDA: yes/no]"
+    },
+    "status": "DEMO",
+    "ask": "(intake 13)"
+  },
+  "top_jobs_to_take_off_her_plate": {
+    "value": [],
+    "status": "DEMO",
+    "ask": "[AYANDA: the 3 things you most want off your plate] (intake 14)"
+  },
+  "channels_v0": {
+    "whatsapp": "SIMULATED",
+    "instagram": "SIMULATED",
+    "google_reviews": "SIMULATED",
+    "ecocash": "SIMULATED",
+    "trusted_contact": "SIMULATED",
+    "suppliers": "SIMULATED"
+  }
+}

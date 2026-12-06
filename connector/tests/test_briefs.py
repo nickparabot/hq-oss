@@ -175,8 +175,11 @@ def test_plugin_registers_the_tool(hermes_home):
 
     ctx = Ctx()
     core._register_tools(ctx, None)
-    (t,) = ctx.tools
-    assert t["name"] == "hq_brief_publish" and t["toolset"] == "hq" and callable(t["handler"])
+    by_name = {t["name"]: t for t in ctx.tools}
+    # hq_chart (chat artifacts v1) is display-only and always offered; the brief tool is opt-in.
+    assert set(by_name) == {"hq_brief_publish", "hq_chart"}
+    t = by_name["hq_brief_publish"]
+    assert t["toolset"] == "hq" and callable(t["handler"])
     # N-7: hidden unless the profile opted in
     assert t["check_fn"] is tool_enabled and t["check_fn"]() is False
 

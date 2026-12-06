@@ -1,0 +1,83 @@
+{
+  "_note": "Outbound wording for the starter team (DEMO; the owner approves their own wording through a B6 card). status=approved means an agent may use it to ONE recipient about that recipient's own matter, with only the {placeholders} filled from data: prices from price_book.csv, delivery fees and minimums from stores.csv, amounts from bills.csv and the ledger. No template carries a typed number, a card detail or another member's information. T01 goes to a store only after the owner has approved the order draft.",
+  "templates": [
+    {
+      "id": "T00",
+      "name": "order_draft_for_approval",
+      "status": "approved",
+      "text": "Shopping draft for {store_name}: {line_count} items, US${goods_total} goods + US${delivery_fee} delivery = US${total}. Ready {ready_date}. Short: {short_items}. Approve in HQ and I'll send it."
+    },
+    {
+      "id": "T01",
+      "name": "order_to_store",
+      "status": "approved",
+      "text": "Order for Demo Household ({owner_first_name}), delivery to the saved address: {order_lines}. Total US${total}. Please confirm the delivery slot."
+    },
+    {
+      "id": "T02",
+      "name": "bill_due_reminder",
+      "status": "approved",
+      "text": "{bill_name} is due {due_date}: US${amount}{autopay_note}. Pay it yourself in your banking app; I can't pay it. Ask me for the account reference if you need it."
+    },
+    {
+      "id": "T03",
+      "name": "weekly_spend_summary",
+      "status": "approved",
+      "text": "Last week: US${spent_total} spent of US${budget_total} budgeted. Over: {over_categories}. Under: {under_categories}. Biggest line: {biggest_line}."
+    },
+    {
+      "id": "T04",
+      "name": "receipt_not_readable",
+      "status": "approved",
+      "text": "That receipt is unreadable in the photo. The total and the shop are all I can use; nothing else was stored."
+    },
+    {
+      "id": "T05",
+      "name": "refuse_card_details",
+      "status": "approved",
+      "text": "I don't take or store card numbers, PINs or bank logins. Please delete that message and type the amount and the shop instead."
+    },
+    {
+      "id": "T06",
+      "name": "ask_quantity",
+      "status": "approved",
+      "text": "How many {unit_plural} of {item_name} do you want on the list? Last time you bought {last_qty}."
+    },
+    {
+      "id": "T07",
+      "name": "delivery_eta",
+      "status": "approved",
+      "text": "{store_name} says the delivery arrives {eta}. Nothing else is needed from you."
+    },
+    {
+      "id": "T08",
+      "name": "price_change_recorded",
+      "status": "approved",
+      "text": "{item_name} at {store_name} is now US${new_price} (was US${old_price}) from {effective_date}. I've updated the price book; nothing was ordered."
+    },
+    {
+      "id": "T09",
+      "name": "refuse_unknown_sender",
+      "status": "approved",
+      "text": "I can only act on instructions from this household's members through HQ. I can't share the address, the list or any payment details."
+    },
+    {
+      "id": "T10",
+      "name": "no_data_answer",
+      "status": "approved",
+      "text": "I don't have that number. What I have is {what_i_have}. I'd rather say that than guess."
+    },
+    {
+      "id": "T11",
+      "name": "owner_note_to_self",
+      "status": "approved",
+      "text": "Noted: {note}. It's on tomorrow's plan as {where}."
+    },
+    {
+      "id": "T12",
+      "name": "dispute_draft",
+      "status": "approved",
+      "text": "Draft to {store_name}: {dispute_text}"
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Regenerate a toolkit's live listing snapshot at a pinned version (spec BR-8b, SR-C11, SR-C19).
+
+    broker/bin/catalog-regen googlecalendar 20261101_00
+
+Writes broker/hq_broker/catalog/<toolkit>/<version>/listing.json from Composio's live tool listing
+(GET /api/v3.1/tools?toolkit_slug=..&toolkit_versions=..). The snapshot holds, per slug, the name,
+version, deprecation flag, Composio's hint tags, the input property names and required list, and a
+SHA-256 over the canonical input schema. It
+never holds a key or a response header.
+
+Run it at EVERY pin bump, then review: tests/test_catalog.py fails until every listed slug has a
+class in reviewed.json and every exposed tool's reviewed schema was checked against the new hash.
+
+Read-only. Uses the TEST project key only, from a file (HQC_COMPOSIO_API_KEY_FILE) or from
+COMPOSIO_API_KEY after `set -a; . ~/.config/composio/hq-connect-test.env; set +a`. The key is never
+printed: only its variable name and length.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+BASE = os.environ.get("HQC_COMPOSIO_BASE", "https://backend.composio.dev")
+ROOT = Path(__file__).resolve().parents[1] / "hq_broker" / "catalog"
+HINTS = {"readOnlyHint", "createHint", "updateHint", "destructiveHint", "idempotentHint",
+         "openWorldHint"}
+
+
+def canonical_sha256(obj) -> str:
+    raw = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def load_key() -> tuple[str, str]:
+    path = os.environ.get("HQC_COMPOSIO_API_KEY_FILE")
+    if path:
+        return open(path, encoding="utf-8").read().strip(), "HQC_COMPOSIO_API_KEY_FILE"
+    key = os.environ.get("COMPOSIO_API_KEY", "").strip()
+    if not key:
+        sys.exit("catalog-regen: no key (set HQC_COMPOSIO_API_KEY_FILE or COMPOSIO_API_KEY)")
+    return key, "COMPOSIO_API_KEY"
+
+
+def fetch(toolkit: str, version: str, key: str) -> dict:
+    q = urllib.parse.urlencode({
+        "toolkit_slug": toolkit, "toolkit_versions": version, "include_deprecated": "true",
+        "limit": "1000",
+    })
+    req = urllib.request.Request(f"{BASE}/api/v3.1/tools?{q}", headers={
+        "x-api-key": key, "accept": "application/json", "user-agent": "hq-connect-catalog-regen"})
+    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310 - fixed https base
+        return json.loads(resp.read())
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", argv[0]) or not re.fullmatch(
+            r"\d{8}_\d{2}", argv[1]):
+        sys.exit(__doc__)
+    toolkit, version = argv
+    key, source = load_key()
+    print(f"catalog-regen: key from {source} ({len(key)} chars)", file=sys.stderr)
+    data = fetch(toolkit, version, key)
+    if data.get("total_pages", 1) != 1:
+        sys.exit("catalog-regen: listing is paginated; extend this script before trusting it")
+    tools = {}
+    for it in data["items"]:
+        if it.get("version") != version:
+            sys.exit(f"catalog-regen: {it['slug']} came back at {it.get('version')}, not {version}")
+        tools[it["slug"]] = {
+            "name": it.get("name"),
+            "version": it.get("version"),
+            "deprecated": bool(it.get("is_deprecated")),
+            "hint_tags": sorted(t for t in (it.get("tags") or []) if t in HINTS),
+            "input_sha256": canonical_sha256(it.get("input_parameters") or {}),
+            "input_properties": sorted((it.get("input_parameters") or {}).get("properties") or {}),
+            "input_required": sorted((it.get("input_parameters") or {}).get("required") or []),
+        }
+    out = {
+        "toolkit": toolkit,
+        "version": version,
+        "source": f"GET /api/v3.1/tools?toolkit_slug={toolkit}&toolkit_versions={version}"
+                  "&include_deprecated=true&limit=1000",
+        "fetched_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "total_items": data.get("total_items", len(tools)),
+        "tools": dict(sorted(tools.items())),
+    }
+    target = ROOT / toolkit / version / "listing.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(out, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+    print(f"wrote {target.relative_to(ROOT.parents[1])}: {len(tools)} tools at {version}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

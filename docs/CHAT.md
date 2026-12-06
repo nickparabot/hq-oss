@@ -106,3 +106,18 @@ Replay. When the socket drops, open cards turn `stale` and cannot be answered. O
 - Socket killed mid-approval: the card goes stale, the same id is replayed, it is approved, and the agent proceeds.
 - App killed mid-approval: a fresh connection and RequestCenter get it back through `active_list` and `activate`, it is approved, and the agent proceeds.
 - A second answer to a settled id: `expired`.
+
+## Typed blocks in a reply (charts)
+
+A reply can carry one typed block: a small bar chart, emitted by the connector's `hq_chart` tool.
+The block is the tool call's own arguments, so it needs no new gateway method, no new route and no
+new permission, and the tool's result is the block's text rendering — which is exactly what a client
+that does not know the block shows (an old app shows the ordinary tool row with those numbers).
+
+No HTML, no WebView, no remote code, no URL to fetch: a spec is data, every string is stripped of
+control and format characters and capped, and a spec that breaks a limit is refused whole. The
+renderer (`src/ui/chart.tsx`) draws plain Views from the theme tokens; a tap on a bar names its
+values and "Show numbers" opens the text.
+
+Contract, limits and the fallback matrix: `docs/protocol/chat-artifacts.md`. The text rendering is
+pinned on both sides by `src/chat/fixtures/chart-golden.json`.

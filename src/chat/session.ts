@@ -80,12 +80,18 @@ export interface TranscriptCache {
 /**
  * What an offline copy keeps (SR-19 "minimal"): finished user and assistant messages only, no
  * reasoning, no tool calls or their output, no notices. The newest OFFLINE_MESSAGES.
+ *
+ * A typed block (v1: a chart) is kept with them: it is display data a message carries — the same
+ * class as the message text — not tool output, and the card's offline requirement is that a chart
+ * re-renders with no socket. It is capped at the block's own limits (src/chat/artifact.ts), so a
+ * cached chart cannot be larger than the spec that drew it.
  */
 export function offlineItems(items: readonly TranscriptItem[]): TranscriptItem[] {
   const out: TranscriptItem[] = []
   for (const i of items) {
     if (i.kind === 'user' && i.text && !i.sending) out.push({ kind: 'user', id: i.id, text: i.text, ...(i.steer ? { steer: true } : {}) })
     else if (i.kind === 'assistant' && i.text && !i.streaming) out.push({ kind: 'assistant', id: i.id, text: i.text, reasoning: '', streaming: false, ...(i.end ? { end: i.end } : {}) })
+    else if (i.kind === 'artifact') out.push({ kind: 'artifact', id: i.id, artifact: i.artifact, status: i.status, ...(i.fallback ? { fallback: i.fallback } : {}) })
   }
   return out.slice(-OFFLINE_MESSAGES)
 }

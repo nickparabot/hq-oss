@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""tenant-firewall-conf: render the host firewall's tenant list from the operator's registry.
+
+    deploy/tenant/bin/tenant-firewall-conf [--server-ip IP] [--out FILE | --install]
+
+The host firewall (bin/tenant-firewall-coolify.sh, systemd unit hq-tenant-firewall.service) keys its
+rules on one source address per tenant. Before t_404e34cf that address was a literal in the script and
+in the unit, so a second tenant on the same host was invisible to the firewall. Now the only input is
+this file, one line per tenant, rendered from ~/.config/hq-tenants/<slug>.json:
+
+    net_id slug hermes_ip subnet gateway ip_range bridges coolify_net coolify_subnet allow_host_443
+
+Tenants with no Coolify application yet are skipped (nothing to fire): they get their line the first
+time tenant-new actually creates the app.
+
+`allow_host_443` is the per-tenant G4 exemption (card t_f90ac756): `yes` lets that tenant's hermes open
+tcp/443 to the host's public address, for the HQ Connect broker; it is rendered from the tenant's
+registry record (`"allow_host_443": true`). It defaults to `no` and must stay `no` for any tenant until
+Kuda has given the G4 go and Anton has read it as an SR-28 relaxation - flipping it is a firewall
+*relaxation* on a shared prod host, not a config tidy-up.
+
+    --out FILE    write it there (0644; no secrets in it, it is addressing only)
+    --install     write /etc/hq-tenant-firewall/tenants.conf on the tenant host over ssh and restart
+                  hq-tenant-firewall.service (SR-28e: Nick runs this, not Engineering)
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _tenantlib as L  # noqa: E402
+
+
+def server_ips() -> list[str]:
+    ips = set()
+    if L.REGISTRY.exists():
+        for p in L.REGISTRY.glob("*.json"):
+            ip = L.load(p.stem).get("server_ip")
+            if ip:
+                ips.add(ip)
+    return sorted(ips)
+
+
+def render(server_ip: str) -> str:
+    rows = []
+    for p in sorted(L.REGISTRY.glob("*.json")):
+        t = L.load(p.stem)
+        if t.get("server_ip") != server_ip or not t.get("app_uuid"):
+            continue
+        n = L.plan_for(t)
+        rows.append(" ".join([
+            str(n["net_id"]), t["slug"], n["hermes_ip"], n["stack_subnet"], n["stack_gateway"],
+            n["stack_ip_range"], f"{n['stack_bridge']},{n['coolify_bridge']}",
+            t["app_uuid"], n["coolify_subnet"],
+            f"allow_host_443={'yes' if t.get('allow_host_443') else 'no'}",
+        ]))
+    if not rows:
+        raise L.die(f"no deployed tenant on {server_ip}")
+    head = [
+        f"# HQ tenant firewall registry, {server_ip}: rendered by deploy/tenant/bin/tenant-firewall-conf",
+        "# from ~/.config/hq-tenants/*.json. One line per tenant:",
+        "#   net_id slug hermes_ip subnet gateway ip_range bridges coolify_net coolify_subnet allow_host_443",
+        "# Read by /usr/local/sbin/hq-tenant-firewall-coolify.sh (systemd unit hq-tenant-firewall.service).",
+        "# Re-render and restart the unit after adding a tenant; nothing here is a secret.",
+        "# allow_host_443=yes is the G4 broker exemption (card t_f90ac756): hermes -> host public ip tcp/443.",
+        "# It needs Kuda's G4 go + Anton's SR-28 read before it is set for ANY tenant; no is the default.",
+    ]
+    return "\n".join(head + rows) + "\n"
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="tenant-firewall-conf")
+    ap.add_argument("--server-ip", default=None)
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--install", action="store_true")
+    a = ap.parse_args(argv)
+    ips = server_ips()
+    ip = a.server_ip or (ips[0] if len(ips) == 1 else None)
+    if not ip:
+        raise L.die(f"--server-ip required: the registry covers {ips}")
+    conf = render(ip)
+    if a.install:
+        t = {"ssh": f"root@{ip}"}
+        target = L.FIREWALL_CONF
+        L.ssh(t, f"install -d -m 0755 {os.path.dirname(target)}")
+        L.ssh(t, f"cat > {target}.new && chmod 0644 {target}.new && mv {target}.new {target}",
+              input_bytes=conf.encode())
+        out = L.ssh(t, "systemctl restart hq-tenant-firewall.service && "
+                       "systemctl is-active hq-tenant-firewall.service").stdout.decode().strip()
+        print(f"installed {target} on {ip}; unit: {out}")
+        return 0
+    if a.out:
+        Path(a.out).write_text(conf)
+        os.chmod(a.out, 0o644)
+        print(f"wrote {a.out} ({len(conf.splitlines())} lines)")
+        return 0
+    sys.stdout.write(conf)
+    return 0
+
+
+if __name__ == "__main__":
+    L.main_guard(main)()

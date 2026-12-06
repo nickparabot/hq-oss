@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from hq_broker.identity import BEARER_RE, USER_ID_RE
-from hq_broker.store import Store
+from hq_broker.store import MIGRATIONS, Store
 
 BROKER = Path(__file__).resolve().parents[1]
 
@@ -26,7 +26,8 @@ def hqc(env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
 def test_ops_flow(broker_env):
     r = hqc(broker_env, "check")
     assert r.returncode == 0, r.stderr
-    assert "user_id_key" in r.stdout and "schema v1" in r.stdout
+    assert "user_id_key" in r.stdout and f"schema v{len(MIGRATIONS)}" in r.stdout
+    assert "catalogue googlecalendar@20261101_00 (8 exposed tools)" in r.stdout
     key = Path(broker_env["HQC_COMPOSIO_API_KEY_FILE"]).read_text()
     assert key not in r.stdout + r.stderr
 
@@ -88,3 +89,43 @@ def test_tenant_add_needs_a_strong_user_id_key(broker_env, tmp_path):
 def test_root_refusal_is_wired():
     src = (BROKER / "hq_broker" / "cli.py").read_text()
     assert "os.geteuid() == 0" in src and "refusing to run as root" in src
+
+
+M1_READS = {
+    "GOOGLECALENDAR_EVENTS_LIST", "GOOGLECALENDAR_EVENTS_INSTANCES", "GOOGLECALENDAR_FIND_EVENT",
+    "GOOGLECALENDAR_FIND_FREE_SLOTS", "GOOGLECALENDAR_FREE_BUSY_QUERY",
+    "GOOGLECALENDAR_LIST_CALENDARS", "GOOGLECALENDAR_GET_CALENDAR",
+    "GOOGLECALENDAR_GET_CURRENT_DATE_TIME",
+}
+
+
+def test_allow_list_commands(broker_env):
+    """BR-8 / SR-C10: allow-lists are written by ops in the broker, never by the container."""
+    assert hqc(broker_env, "tenant-add", "salon", "--visa-org", "orgSalon01").returncode == 0
+    assert hqc(broker_env, "profile-token", "salon", "frontdesk").returncode == 0
+    assert hqc(broker_env, "profile-token", "salon", "books").returncode == 0
+
+    r = hqc(broker_env, "catalog", "googlecalendar")
+    assert r.returncode == 0
+    exposed = {ln.split()[-1] for ln in r.stdout.splitlines() if " exposed " in ln}
+    assert exposed == M1_READS
+    assert "H2  unexposed  GOOGLECALENDAR_EVENTS_WATCH" in r.stdout
+
+    r = hqc(broker_env, "allow", "salon", "frontdesk", "googlecalendar")
+    assert r.returncode == 0 and "8 tool(s) added" in r.stdout, r.stderr
+    r = hqc(broker_env, "allowed", "salon", "frontdesk")
+    assert {ln.split()[1] for ln in r.stdout.splitlines()} == M1_READS
+    assert hqc(broker_env, "allowed", "salon", "books").stdout == ""
+
+    for bad in ("GOOGLECALENDAR_CREATE_EVENT", "GOOGLECALENDAR_EVENTS_WATCH",
+                "GOOGLECALENDAR_EVENTS_GET", "GMAIL_SEND_EMAIL", "COMPOSIO_MANAGE_CONNECTIONS"):
+        r = hqc(broker_env, "allow", "salon", "books", "googlecalendar", "--tool", bad)
+        assert r.returncode == 2 and "not exposed" in r.stderr, bad
+    assert hqc(broker_env, "allow", "salon", "books", "gmail").returncode == 2
+
+    r = hqc(broker_env, "disallow", "salon", "frontdesk", "googlecalendar", "--tool",
+            "GOOGLECALENDAR_FIND_EVENT")
+    assert r.returncode == 0 and "1 tool(s) removed" in r.stdout
+    r = hqc(broker_env, "disallow", "salon", "frontdesk", "googlecalendar")
+    assert "7 tool(s) removed" in r.stdout
+    assert hqc(broker_env, "allow", "salon", "nobody", "googlecalendar").returncode == 2

@@ -721,3 +721,49 @@ describe('role of the seat (A-V2 C10)', () => {
     expect(screen.queryByTestId('read-only-bar')).toBeNull()
   })
 })
+
+describe('offer decision: Retry resends the choice (AC-OF-5, Anton F-1)', () => {
+  const OFFER_ID_VALUE = 'off_abc1234567890abc'
+  const OFFER = {
+    id: OFFER_ID_VALUE,
+    profile: 'meredith',
+    ask: 'Start the OSS export scrub for the public repo?',
+    why: 'The export is two days stale.',
+    action: 'start_card',
+    action_line: 'Accept: start muchiround · t_4f21 now',
+    evidence: { type: 'task', ref: 't_4f21', label: 'muchiround · t_4f21' },
+    card: { board: 'muchiround', task_id: 't_4f21' },
+    state: 'open',
+    created_at: 1,
+    expires_at: 4_000_000_000
+  }
+
+  beforeEach(() => {
+    mockState.client = {
+      offer: jest.fn(async () => ({ offer: OFFER })),
+      recordDecision: jest.fn(async () => ({ decision_id: 'dec_' + 'a'.repeat(22) })),
+      answerOffer: jest.fn(async () => {
+        throw Object.assign(new Error('unavailable'), { status: 503 })
+      })
+    }
+  })
+
+  it('after a failed decline, Retry sends the decline again - never accept', async () => {
+    await show(`offer:${OFFER_ID_VALUE}`)
+    await act(async () => {
+      fireEvent.press(screen.getByText('Decline'))
+    })
+    await act(async () => {
+      fireEvent.press(screen.getByText('Not now'))
+    })
+    const answerOffer = mockState.client.answerOffer as jest.Mock
+    expect(answerOffer).toHaveBeenCalledTimes(1)
+    expect(answerOffer.mock.calls[0][1]).toMatchObject({ choice: 'decline', reason: 'not_now' })
+    expect(screen.getByText('Retry')).toBeTruthy()
+    await act(async () => {
+      fireEvent.press(screen.getByText('Retry'))
+    })
+    expect(answerOffer).toHaveBeenCalledTimes(2)
+    expect(answerOffer.mock.calls[1][1]).toMatchObject({ choice: 'decline', reason: 'not_now' })
+  })
+})

@@ -1,0 +1,36 @@
+# HQ tenant firewall on the tenant host (cards t_c05cd835, t_404e34cf; runbook
+# docs/runbooks/tenant-host.md, "Firewall"). Installs nothing persistent in iptables (the host has no
+# iptables-persistent): this oneshot re-applies the tenant-only chains every time docker starts, and
+# removes them when docker stops.
+#
+# The unit names NO tenant. The tenant list is /etc/hq-tenant-firewall/tenants.conf, rendered from the
+# operator's registry by deploy/tenant/bin/tenant-firewall-conf (net_id, hermes ip, subnets, bridges),
+# so adding a tenant is: re-render the conf, systemctl restart hq-tenant-firewall.service. The host's
+# public IP is taken from the default route at start.
+#
+# Install (Nick, as root on the tenant host):
+#   install -m 0755 tenant-firewall-coolify.sh /usr/local/sbin/hq-tenant-firewall-coolify.sh
+#   install -m 0644 hq-tenant-firewall.service /etc/systemd/system/hq-tenant-firewall.service
+#   install -d -m 0755 /etc/hq-tenant-firewall
+#   tenants.conf from deploy/tenant/bin/tenant-firewall-conf --install  (or scp + restart)
+#   systemctl daemon-reload && systemctl enable --now hq-tenant-firewall.service
+# Rollback: systemctl disable --now hq-tenant-firewall.service  (ExecStop = --remove)
+#
+# Upgrading from the single-tenant unit (before t_404e34cf): its args are gone, so disable the old unit
+# FIRST (its ExecStop removes the old HQT-* chains), then install this one:
+#   systemctl disable --now hq-tenant-firewall.service && systemctl daemon-reload
+[Unit]
+Description=HQ tenant firewall (tenant-only iptables chains HQT<n>-*, one set per tenant in tenants.conf)
+Documentation=file:///usr/local/sbin/hq-tenant-firewall-coolify.sh
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=HQT_ARGS="--conf /etc/hq-tenant-firewall/tenants.conf"
+ExecStart=/usr/local/sbin/hq-tenant-firewall-coolify.sh $HQT_ARGS
+ExecStop=/usr/local/sbin/hq-tenant-firewall-coolify.sh --remove $HQT_ARGS
+
+[Install]
+WantedBy=docker.service

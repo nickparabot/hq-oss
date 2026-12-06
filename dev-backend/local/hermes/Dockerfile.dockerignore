@@ -1,0 +1,8 @@
+# Context for dev-backend/local/hermes/Dockerfile (repo root). Allow only what the Dockerfile COPYs.
+*
+!connector/hq/**
+!connector/tests/stub_llm.py
+!dev-backend/local/hermes/**
+**/__pycache__
+**/*.pyc
+**/.venv

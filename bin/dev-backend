@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# bin/dev-backend: your own HQ backend (Hermes v0.22.2 + this tree's hq connector) in Docker,
+# reachable by your phone over HTTPS through a Cloudflare tunnel. macOS and Linux; needs Docker.
+#
+#   bin/dev-backend up             build, start, print the https URL (connector edits land on each up)
+#   bin/dev-backend pair [label]   show the one-time QR + manual code, then confirm the phone (TTY only)
+#   bin/dev-backend devices [...]  hermes hq devices (list | revoke <id> | confirm <id> | rename <id> <label>)
+#   bin/dev-backend doctor         hermes hq doctor
+#   bin/dev-backend status         URL, containers, dashboard auth providers
+#   bin/dev-backend url            print the current https URL
+#   bin/dev-backend logs [svc]     follow logs (hermes | edge | tunnel | stub-llm)
+#   bin/dev-backend hermes ...     any hermes command inside the backend (e.g. `hermes chat`)
+#   bin/dev-backend matrix         run the edge test matrix against the URL (Linux; GNU base64)
+#   bin/dev-backend down           stop everything (paired devices are kept)
+#   bin/dev-backend reset          stop and DELETE the backend's state (devices, sessions, config)
+#
+# Settings: dev-backend/local/.env (copy .env.example). Walkthrough: docs/CONTRIBUTING.md.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DIR="$ROOT/dev-backend/local"
+STATE="$DIR/.state"
+HERMES_BIN=/opt/hermes/bin/hermes
+
+die() { echo "dev-backend: $*" >&2; exit 1; }
+say() { printf '\033[1m== %s\033[0m\n' "$*"; }
+
+case "${1:-}" in ""|-h|--help|help) sed -n '2,19p' "$ROOT/bin/dev-backend" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+command -v docker >/dev/null 2>&1 || die "Docker is not installed (macOS: Docker Desktop or OrbStack; Linux: docker engine + compose plugin)"
+docker compose version >/dev/null 2>&1 || die "the Docker Compose v2 plugin is missing (docker compose version)"
+docker info >/dev/null 2>&1 || die "the Docker daemon is not running"
+
+cd "$DIR"
+dc() { docker compose "$@"; }
+
+envval() { # envval NAME: value from dev-backend/local/.env (no export, no eval)
+  [[ -f .env ]] || return 0
+  sed -n -E "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/'
+}
+
+tunnel_mode() { if [[ -n "$(envval TUNNEL_TOKEN)" ]]; then echo named; else echo quick; fi; }
+
+current_host() { [[ -f "$STATE/host" ]] && cat "$STATE/host" || true; }
+
+need_up() {
+  HQ_HOST="$(current_host)"
+  [[ -n "$HQ_HOST" ]] || die "not running: bin/dev-backend up first"
+  export HQ_HOST
+  [[ -n "$(dc ps -q hermes 2>/dev/null)" ]] || die "the hermes container is not running: bin/dev-backend up"
+}
+
+hx() { # hx [-it] args...: hermes CLI in the container, as the hermes user
+  local tty=()
+  if [[ "${1:-}" == "-it" ]]; then tty=(-it); shift; fi
+  dc exec ${tty[@]+"${tty[@]}"} -u hermes -e HOME=/opt/data hermes "$HERMES_BIN" "$@"
+}
+
+wait_quick_hostname() {
+  local i host
+  for ((i = 0; i < 90; i++)); do
+    host="$(dc logs --no-color tunnel 2>/dev/null | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1 | sed 's#https://##' || true)"
+    [[ -n "$host" ]] && { echo "$host"; return 0; }
+    sleep 1
+  done
+  return 1
+}
+
+wait_healthy() {
+  local i st
+  for ((i = 0; i < 180; i++)); do
+    st="$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q hermes)" 2>/dev/null || echo starting)"
+    [[ "$st" == healthy ]] && return 0
+    if [[ -z "$(dc ps -q --status running hermes)" ]]; then
+      dc logs --no-color --tail 40 hermes >&2 || true
+      die "hermes stopped during start-up (see the log above; a [03-hq-local] REFUSING line names the setting)"
+    fi
+    sleep 1
+  done
+  die "hermes did not become healthy in 180 s: bin/dev-backend logs hermes"
+}
+
+auth_providers() {
+  dc exec -T hermes /opt/hermes/.venv/bin/python -c \
+    'import json,urllib.request as u; s=json.load(u.urlopen("http://127.0.0.1:9119/api/status",timeout=5)); print(s.get("auth_required"), s.get("auth_providers"))'
+}
+
+cmd_up() {
+  [[ -f .env ]] || { cp .env.example .env; echo "created dev-backend/local/.env from .env.example (stub model, quick tunnel)"; }
+  mkdir -p "$STATE"
+  local mode host old
+  mode="$(tunnel_mode)"
+  old="$(current_host)"
+  say "build (Hermes v0.22.2 + connector from $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo this tree))"
+  HQ_HOST="${old:-pending.invalid}" dc build hermes edge
+  if [[ "$mode" == named ]]; then
+    host="$(envval HQ_HOST)"
+    [[ -n "$host" ]] || die "TUNNEL_TOKEN is set, so HQ_HOST (the tunnel's public hostname) must be set in .env too"
+    say "named tunnel: $host"
+    HQ_HOST="$host" dc --profile named up -d tunnel-named
+  else
+    if [[ -n "$(dc --profile quick ps -q --status running tunnel 2>/dev/null)" && -n "$old" ]]; then
+      host="$old"
+      say "quick tunnel already up: $host"
+    else
+      say "quick tunnel (Cloudflare, no account)"
+      HQ_HOST=pending.invalid dc --profile quick up -d --force-recreate tunnel
+      host="$(wait_quick_hostname)" || { dc logs --no-color --tail 30 tunnel >&2; die "no trycloudflare hostname after 90 s"; }
+      echo "   $host"
+    fi
+  fi
+  echo "$host" > "$STATE/host"
+  export HQ_HOST="$host"
+  say "start hermes, stub-llm, edge"
+  dc up -d hermes stub-llm edge
+  wait_healthy
+  say "checks"
+  echo "   dashboard auth (want: True ['hq-device']): $(auth_providers)"
+  hx hq doctor >/dev/null 2>&1 && echo "   hermes hq doctor: OK" || { hx hq doctor || true; die "hermes hq doctor reported an error (above)"; }
+  local code i
+  for ((i = 0; i < 30; i++)); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$host/api/status" || true)"
+    [[ "$code" == 404 ]] && break
+    sleep 2
+  done
+  echo "   https://$host/api/status via the edge (want 404, not allowlisted): $code"
+  if [[ "$code" != 404 ]]; then
+    dc --profile quick --profile named logs --no-color --tail 20 edge tunnel tunnel-named >&2 || true
+    die "the edge did not answer through the tunnel (got $code; logs above)"
+  fi
+  if [[ -n "$old" && "$old" != "$host" ]]; then
+    echo
+    echo "NOTE: the hostname changed ($old -> $host). Phones paired before must pair again;"
+    echo "      remove the old backend in the app, and \`bin/dev-backend devices revoke <id>\` the stale entries."
+  fi
+  cat <<EOF
+
+Backend: https://$host   (model: $(envval HQ_MODEL_MODE | sed 's/^$/stub/'))
+Next:    bin/dev-backend pair "My iPhone"     (run it yourself, in a real terminal)
+EOF
+}
+
+cmd_pair() {
+  need_up
+  [[ -t 0 && -t 1 ]] || die "pair must run in an interactive terminal: the QR and manual code are one-time secrets (Security C-1/C-3)"
+  local label="${1:-dev phone}"
+  hx -it hq pair --label "$label"
+}
+
+cmd_status() {
+  local host; host="$(current_host)"
+  echo "url:     ${host:+https://$host}"
+  echo "tunnel:  $(tunnel_mode)"
+  dc --profile quick --profile named ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' 2>/dev/null || true
+  if [[ -n "$(dc ps -q --status running hermes 2>/dev/null)" ]]; then
+    HQ_HOST="$host"; export HQ_HOST
+    echo "auth:    $(auth_providers)"
+    hx hq devices || true
+  fi
+}
+
+cmd_matrix() {
+  need_up
+  [[ "$(uname -s)" == Linux ]] || echo "warning: test-matrix.sh uses GNU base64 (-w0); on macOS install coreutils and put gbase64 first as base64" >&2
+  HTTPV=--http1.1 "$ROOT/dev-backend/test-matrix.sh" "https://$HQ_HOST"
+}
+
+sub="${1:-}"; shift || true
+case "$sub" in
+  up) cmd_up ;;
+  pair) cmd_pair "$@" ;;
+  devices) need_up; hx hq devices "$@" ;;
+  doctor) need_up; hx hq doctor "$@" ;;
+  hermes) need_up; if [[ -t 0 && -t 1 ]]; then hx -it "$@"; else hx "$@"; fi ;;
+  status) cmd_status ;;
+  url) h="$(current_host)"; [[ -n "$h" ]] || die "not running"; echo "https://$h" ;;
+  logs) HQ_HOST="$(current_host)" dc --profile quick --profile named logs -f --tail 100 "$@" ;;
+  matrix) cmd_matrix ;;
+  down) HQ_HOST="$(current_host)" dc --profile quick --profile named down; rm -f "$STATE/host"; echo "stopped (state kept; reset deletes it)" ;;
+  reset)
+    if [[ -t 0 ]]; then
+      read -r -p "Delete this backend's devices, sessions and config? [y/N] " a
+      [[ "$a" == y || "$a" == Y ]] || { echo "kept"; exit 0; }
+    fi
+    HQ_HOST="$(current_host)" dc --profile quick --profile named down -v; rm -rf "$STATE"; echo "reset" ;;
+  ""|-h|--help|help) sed -n '2,19p' "$ROOT/bin/dev-backend" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command '$sub' (bin/dev-backend help)" ;;
+esac

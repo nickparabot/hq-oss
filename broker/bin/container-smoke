@@ -25,7 +25,7 @@ UIDGID="10002:10002"
 fails=0
 
 cleanup() {
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker rm -f "$NAME" "$NAME-connect" >/dev/null 2>&1 || true
   docker volume rm -f "$SECVOL" "$BADVOL" "$DATAVOL" >/dev/null 2>&1 || true
   [[ "${KEEP:-0}" == "1" ]] || docker image rm -f "$TAG" >/dev/null 2>&1 || true
 }
@@ -131,9 +131,11 @@ assert (s, json.loads(b)) == (200, {"ok": True}), (s, b)
 h = {k.lower(): v for k, v in h.items()}
 assert "strict-transport-security" in h and h.get("x-content-type-options") == "nosniff"
 assert "server" not in h
-for p in ("/", "/v1", "/metrics", "/mcp", "/docs", "/healthz/x"):
+for p in ("/", "/v1", "/metrics", "/docs", "/healthz/x"):
     assert call("GET", p)[0] == 404, p
 assert call("GET", "/v1/events")[0] == 401
+assert call("GET", "/mcp")[0] == 401  # E2: /mcp is in the contract (bearer); 405 only once authed
+assert call("POST", "/mcp")[0] == 401
 assert call("POST", "/v1/events/ack")[0] == 401
 print("routes ok")
 '
@@ -204,6 +206,68 @@ no_secret_files_in_image() {
   [[ -z "$found" ]] || { echo "$found"; return 1; }
 }
 check "image has no secret, private key, env or database file (CA bundles excepted)" no_secret_files_in_image
+
+echo "== connect flow on (E3): HQC_PUBLIC_ORIGIN + Visa client ids set, Visa JWKS via hqc visa-jwks"
+NAME2="$NAME-connect"
+docker run -d --name "$NAME2" "${run_flags[@]}" \
+  -e HQC_PUBLIC_ORIGIN=https://connect.smoke.test -e HQC_VISA_ISSUER=https://visa.smoke.test/oidc \
+  -e HQC_VISA_NATIVE_CLIENT_ID=smokenative01 -e HQC_VISA_WEB_CLIENT_ID=smokeweb0001 \
+  -e HQC_APP_DONE_URL=https://hq.smoke.test/app/connect/done \
+  -v "$DATAVOL":/data -v "$SECVOL":/run/secrets:ro "$TAG" >/dev/null
+for _ in $(seq 1 30); do
+  st="$(docker inspect -f '{{.State.Health.Status}}' "$NAME2" 2>/dev/null || echo gone)"
+  [[ "$st" == healthy || "$st" == gone ]] && break
+  sleep 1
+done
+[[ "$st" == healthy ]] && ok "connect-on container healthy" || { bad "connect-on health ($st)"; docker logs "$NAME2" 2>&1 | tail -5; }
+gen_jwks='
+import base64, json
+from cryptography.hazmat.primitives.asymmetric import ec
+n = ec.generate_private_key(ec.SECP384R1()).public_key().public_numbers()
+b = lambda i: base64.urlsafe_b64encode(i.to_bytes(48, "big")).rstrip(b"=").decode()
+print(json.dumps({"keys": [{"kty": "EC", "crv": "P-384", "kid": "smoke", "x": b(n.x), "y": b(n.y)}]}))
+'
+jwks_install() { docker exec "$NAME2" python -c "$gen_jwks" | docker exec -i "$NAME2" hqc visa-jwks; }
+check "hqc visa-jwks installs a public key set" jwks_install
+jwks_private_refused() {
+  ! docker exec "$NAME2" sh -c 'echo "{\"keys\":[{\"kty\":\"EC\",\"crv\":\"P-384\",\"kid\":\"k\",\"x\":\"a\",\"y\":\"b\",\"d\":\"c\"}]}" | hqc visa-jwks'
+}
+check "hqc visa-jwks refuses private key material" jwks_private_refused
+connect_probe='
+import json, urllib.request, urllib.error
+def call(method, path, headers=None):
+    req = urllib.request.Request("http://127.0.0.1:8790" + path, method=method,
+                                 data=b"" if method == "POST" else None, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status, r.read(), {k.lower(): v for k, v in r.headers.items()}
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), {k.lower(): v for k, v in e.headers.items()}
+s, b, _ = call("POST", "/v1/challenge")
+assert s == 201 and len(json.loads(b)["challenge"]) == 43, (s, b)
+s, b, h = call("GET", "/c/" + "A" * 43)
+assert s == 400 and b"can" in b and "default-src" in h["content-security-policy"], (s, h)
+assert "set-cookie" not in h
+assert call("GET", "/v1/apps")[0] == 401
+assert call("GET", "/v1/apps", {"Authorization": "Bearer hqcb_" + "A" * 43})[0] == 401
+assert call("GET", "/v/oauth?session_uri=x")[0] == 400
+print("connect routes ok")
+'
+check "challenge 201; unknown ticket -> neutral page; device routes 401 without a device JWS" \
+  docker exec "$NAME2" python -c "$connect_probe"
+check "hqc catalogue-set" docker exec "$NAME2" hqc catalogue-set googlecalendar --auth-config ac_smoke0001 --kind managed
+check "hqc app-allow" docker exec "$NAME2" hqc app-allow smoke-salon frontdesk googlecalendar
+set +e
+out="$(docker exec "$NAME2" hqc connect-link smoke-salon googlecalendar 2>&1)"; rc=$?
+set -e
+# --network none: link() can't reach Composio, so the CLI refuses cleanly and prints no key.
+[[ $rc -eq 1 && "$out" == *composio_unavailable* ]] && leaks <<<"$out" \
+  && ok "hqc connect-link without Composio -> clean refusal, no secret" || bad "connect-link (rc=$rc)"
+logs2_clean() { local l; l="$(docker logs "$NAME2" 2>&1)"; leaks <<<"$l" && ! grep -q hqcb_ <<<"$l"; }
+check "connect-on logs: no secret value or bearer" logs2_clean
+inspect2_clean() { docker inspect "$NAME2" | leaks; }
+check "connect-on docker inspect has no secret value" inspect2_clean
+docker rm -f "$NAME2" >/dev/null 2>&1 || true
 
 echo
 echo "image: $(docker image inspect -f '{{.Id}}' "$TAG" | cut -c1-19)  size: $(docker image inspect -f '{{.Size}}' "$TAG" | awk '{printf "%.0f MB", $1/1e6}')"

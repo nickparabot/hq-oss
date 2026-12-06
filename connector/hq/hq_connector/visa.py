@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import calendar
 import hashlib
 import hmac
 import json
@@ -77,7 +78,14 @@ _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")  # Logto ids are 21 lowercase alphanumerics
 _SECRETISH_RE = re.compile(r"(?i)(secret|password|passwd|token|private|credential|m2m|management|api_?key|admin)")
 _VISA_KEYS = frozenset({"enabled", "issuer", "client_id", "organization_id", "jwks_path",
-                        "owner_auth_max_age_s", "membership_recheck_s"})
+                        "owner_auth_max_age_s", "membership_recheck_s",
+                        "first_owner_auto_adopt", "first_owner_mfa_attested_at"})
+
+# SR-43 / PO-1 (Anton's verdict P1): auto-adopt is gated on an ops-attested org MFA state, recorded
+# as the date ``provision.py mfa verify`` last exited 0 for this tenant and re-run monthly. The
+# attestation goes stale after one missed cycle plus slack; a stale note means "not attested".
+FIRST_OWNER_ATTESTATION_MAX_AGE_S = 45 * 86400
+
 
 REFRESH_HINT = ("ops: refresh the tenant's Visa key file with "
                 "`deploy/tenant/bin/tenant-visa-jwks <slug>` (Visa may have rotated its signing key)")
@@ -93,6 +101,24 @@ class VisaError(ValueError):
 
 
 # ---- settings ------------------------------------------------------------------------------
+
+_ATTESTED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _attestation_age(value: Any, now: Optional[float] = None) -> Optional[int]:
+    """Seconds since the ``YYYY-MM-DD`` attestation date, or None if it is not a usable date.
+
+    Ops records the date ``provision.py mfa verify`` last exited 0. A date-only value is midnight
+    UTC (the start of that day), so a note dated today is never in the future whatever the hour,
+    and a note dated tomorrow is still rejected as future."""
+    if not isinstance(value, str) or not _ATTESTED_AT_RE.match(value.strip()):
+        return None
+    try:
+        stamped = calendar.timegm(time.strptime(value.strip() + " 00:00:00", "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+    return int((time.time() if now is None else now) - stamped)
+
 
 @dataclass(frozen=True)
 class VisaFinding:
@@ -110,7 +136,29 @@ class VisaSettings:
     jwks_path: Optional[Path] = None
     owner_auth_max_age_s: int = 300
     membership_recheck_s: int = 86400
+    # SR-43 / PO-1: the ops-attested org MFA state. ``first_owner_auto_adopt`` is the flag ops flip
+    # after ``provision.py mfa verify`` exits 0 for this tenant; ``first_owner_mfa_attested_at`` is
+    # that date. Auto-adopt fires only when BOTH are present and the date is fresh (see
+    # ``auto_adopts_first_owner``) — absent, false or stale is the ops-confirm fallback (verdict §7).
+    first_owner_auto_adopt: bool = False
+    first_owner_mfa_attested_at: str = ""
     findings: tuple[VisaFinding, ...] = field(default=())
+
+    @property
+    def first_owner_attestation_age_s(self) -> Optional[int]:
+        """Age of the recorded ``mfa verify`` attestation, or None when it is missing/unparsable."""
+        return _attestation_age(self.first_owner_mfa_attested_at)
+
+    @property
+    def auto_adopts_first_owner(self) -> bool:
+        """P1 / C-e': true only with the attested flag AND a recorded, fresh attestation note.
+
+        Anything we cannot evaluate — absent key, a non-bool flag, a missing or unparsable date, a
+        date from the future, a note older than one missed monthly re-run — is **not** attested, so
+        the first owner falls back to the ops-confirm path (C-i: fail closed, never fail open)."""
+        age = self.first_owner_attestation_age_s
+        return bool(self.first_owner_auto_adopt and age is not None
+                    and 0 <= age <= FIRST_OWNER_ATTESTATION_MAX_AGE_S)
 
     @property
     def usable(self) -> bool:
@@ -202,8 +250,36 @@ def load_visa_settings(section: Any, hermes_root: Optional[Path] = None) -> Visa
         jwks_path = p
     owner_age = _int_in(section.get("owner_auth_max_age_s"), 300, 60, 600, "owner_auth_max_age_s", errors)
     recheck = _int_in(section.get("membership_recheck_s"), 86400, 300, 86400, "membership_recheck_s", errors)
+    # SR-43 / PO-1 P1: the flag and its attestation note. Both are ops-only, both fail closed.
+    flag = section.get("first_owner_auto_adopt", False)
+    if not isinstance(flag, bool):
+        errors.append(VisaFinding("error", "visa_first_owner_auto_adopt_invalid",
+                                  "hq.visa.first_owner_auto_adopt must be true or false."))
+        flag = False
+    raw_attested = section.get("first_owner_mfa_attested_at", "")
+    if hasattr(raw_attested, "isoformat"):  # an unquoted YAML date arrives as a date object
+        raw_attested = raw_attested.isoformat()
+    attested = raw_attested.strip() if isinstance(raw_attested, str) else ""
+    age = _attestation_age(attested) if attested else None
+    if attested and age is None:
+        errors.append(VisaFinding("warn", "visa_first_owner_attestation_invalid",
+                                  "hq.visa.first_owner_mfa_attested_at must be the YYYY-MM-DD date "
+                                  "`provision.py mfa verify` last exited 0; first-owner auto-adopt is off."))
+        attested = ""
+    if flag and age is None:
+        errors.append(VisaFinding("warn", "visa_first_owner_attestation_missing",
+                                  "hq.visa.first_owner_auto_adopt is true but no mfa verify attestation is "
+                                  "recorded: run `provision.py mfa verify <slug>` and set "
+                                  "first_owner_mfa_attested_at to its date. The first owner phone waits for "
+                                  "ops (`hermes hq devices confirm`) until then."))
+    elif flag and age is not None and age > FIRST_OWNER_ATTESTATION_MAX_AGE_S:
+        errors.append(VisaFinding("warn", "visa_first_owner_attestation_stale",
+                                  "hq.visa.first_owner_mfa_attested_at is older than the monthly re-run: "
+                                  "re-run `provision.py mfa verify <slug>` and update the date. First-owner "
+                                  "auto-adopt is off until then (ops confirm is the fallback)."))
     return VisaSettings(enabled=True, issuer=issuer or DEFAULT_ISSUER, client_id=client_id, organization_id=org,
                         jwks_path=jwks_path, owner_auth_max_age_s=owner_age, membership_recheck_s=recheck,
+                        first_owner_auto_adopt=flag, first_owner_mfa_attested_at=attested,
                         findings=tuple(errors))
 
 
